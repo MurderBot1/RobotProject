@@ -31,7 +31,9 @@ jobs:
       - uses: msys2/setup-msys2@v2
         with:
           msystem: MINGW64
-          update: false
+          # A full upgrade is what refreshes the package database; without it
+          # pacman cannot find mingw-w64-x86-64-gcc on a fresh runner.
+          update: true
           install: mingw-w64-x86-64-gcc mingw-w64-x86-64-binutils make
 
       - name: Generate makefiles
