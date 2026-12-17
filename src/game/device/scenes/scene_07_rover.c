@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "rg_view.h"
+#include "rg_mat.h"
 #include "rg_planet.h"
 #include "rg_planet_material.h"
 #include "rg_rover_body.h"
@@ -41,6 +42,8 @@ typedef struct {
 	rg_texture hull_normal;
 	rg_texture hull_orm;
 	rg_texture tyre_albedo;
+	rg_texture tyre_normal;
+	rg_texture tyre_orm;
 	rg_mesh chassis;
 	rg_mesh chassis_metal;
 	rg_mesh chassis_lamp;
@@ -53,6 +56,7 @@ typedef struct {
 	rg_material lamp;
 	rg_material trim;
 	rg_material rim;
+	float tyre_tile;
 	rg_material tyre;
 	rg_vec3 position;
 	rg_quat rotation;
@@ -131,6 +135,24 @@ static rg_texture generate_texture(rg_gfx *gfx, rg_texgen_kind kind, uint32_t se
 	out = rg_gfx_texture_create(gfx, &texture, data.pixels, data.mip_count);
 	rg_arena_reset(&arena);
 	return out;
+}
+
+static rg_texture upload_mat_map(rg_gfx *gfx, const unsigned char *pixels, uint32_t size, bool srgb,
+				 const char *name)
+{
+	rg_texture_desc desc;
+
+	if (!pixels || size == 0u) {
+		return RG_TEXTURE_NONE;
+	}
+	memset(&desc, 0, sizeof desc);
+	desc.width = size;
+	desc.height = size;
+	desc.format = srgb ? RG_TEXTURE_RGBA8_SRGB : RG_TEXTURE_RGBA8;
+	desc.generate_mips = true;
+	desc.repeat = true;
+	desc.debug_name = name;
+	return rg_gfx_texture_create(gfx, &desc, pixels, 1u);
 }
 
 static rg_texture upload_texture(rg_gfx *gfx, const rg_texture_gen_desc *desc, rg_arena *arena,
@@ -363,9 +385,27 @@ static void build_rover_assets(rg_gfx *gfx)
 	g_rover.hull_orm = generate_texture(
 		gfx, RG_TEXGEN_ORM, 4711u, 5.0f, rg_v3(0.44f, 0.36f, 0.22f), rg_v3(0.62f, 0.52f, 0.34f),
 		0.60f, 0.15f, RG_TEXTURE_RGBA8);
-	g_rover.tyre_albedo = generate_texture(
-		gfx, RG_TEXGEN_CRACKED, 991u, 9.0f, rg_v3(0.07f, 0.07f, 0.07f), rg_v3(0.16f, 0.15f, 0.14f),
-		0.95f, 0.0f, RG_TEXTURE_RGBA8_SRGB);
+	{
+		/* Rubber is a family in the material library, not a texture of this scene's
+		   own: the tyre is the surface RG_MAT_RUBBER was written for. */
+		static unsigned char rubber_memory[64u * 1024u * 1024u];
+		rg_mat_desc rubber_desc;
+		rg_mat_maps maps;
+		rg_arena arena;
+
+		rg_arena_init(&arena, rubber_memory, sizeof(rubber_memory), "rover-rubber");
+		rg_mat_desc_default(RG_MAT_RUBBER, &rubber_desc);
+		rubber_desc.seed = 991u;
+		rubber_desc.tint = rg_v3(0.055f, 0.055f, 0.058f);
+		rubber_desc.tile_metres = 0.55f;
+		if (rg_mat_generate(&rubber_desc, 1024u, &maps, &arena)) {
+			g_rover.tyre_albedo = upload_mat_map(gfx, maps.albedo, maps.size, true, "tyre albedo");
+			g_rover.tyre_normal = upload_mat_map(gfx, maps.normal, maps.size, false, "tyre normal");
+			g_rover.tyre_orm = upload_mat_map(gfx, maps.orm, maps.size, false, "tyre orm");
+			g_rover.tyre_tile = rubber_desc.tile_metres;
+		}
+		rg_arena_reset(&arena);
+	}
 
 	memset(&desc, 0, sizeof desc);
 	desc.shader = RG_SHADER_STANDARD;
@@ -386,10 +426,10 @@ static void build_rover_assets(rg_gfx *gfx)
 	desc.albedo = rg_gfx_texture_white(gfx);
 	desc.normal = rg_gfx_texture_flat_normal(gfx);
 	desc.orm = rg_gfx_texture_white(gfx);
-	desc.albedo_tint = rg_v4(0.16f, 0.155f, 0.15f, 1.0f);
+	desc.albedo_tint = rg_v4(0.09f, 0.09f, 0.095f, 1.0f);
 	desc.uv_scale = rg_v2(1.0f, 1.0f);
-	desc.roughness = 0.50f;
-	desc.metallic = 0.55f;
+	desc.roughness = 0.62f;
+	desc.metallic = 0.22f;
 	desc.normal_strength = 0.0f;
 	desc.casts_shadow = 1;
 	desc.receives_shadow = 1;
@@ -402,19 +442,19 @@ static void build_rover_assets(rg_gfx *gfx)
 	desc.normal = rg_gfx_texture_flat_normal(gfx);
 	desc.orm = rg_gfx_texture_white(gfx);
 	desc.shader = RG_SHADER_STANDARD;
-	desc.albedo_tint = rg_v4(0.10f, 0.10f, 0.11f, 1.0f);
+	desc.albedo_tint = rg_v4(0.075f, 0.075f, 0.082f, 1.0f);
 	desc.uv_scale = rg_v2(1.0f, 1.0f);
-	desc.roughness = 0.55f;
-	desc.metallic = 0.10f;
+	desc.roughness = 0.60f;
+	desc.metallic = 0.08f;
 	desc.normal_strength = 0.0f;
 	desc.casts_shadow = 1;
 	desc.receives_shadow = 1;
 	desc.debug_name = "rover-trim";
 	g_rover.trim = rg_gfx_material_create(gfx, &desc);
 
-	desc.albedo_tint = rg_v4(0.22f, 0.22f, 0.23f, 1.0f);
-	desc.roughness = 0.50f;
-	desc.metallic = 0.20f;
+	desc.albedo_tint = rg_v4(0.17f, 0.17f, 0.18f, 1.0f);
+	desc.roughness = 0.58f;
+	desc.metallic = 0.15f;
 	desc.casts_shadow = 1;
 	desc.receives_shadow = 1;
 	desc.debug_name = "rover-rim";
@@ -430,11 +470,14 @@ static void build_rover_assets(rg_gfx *gfx)
 
 	desc.shader = RG_SHADER_STANDARD;
 	desc.albedo = g_rover.tyre_albedo;
+	desc.normal = g_rover.tyre_normal;
+	desc.orm = g_rover.tyre_orm;
 	desc.albedo_tint = rg_v4(1.0f, 1.0f, 1.0f, 1.0f);
-	desc.uv_scale = rg_v2(3.0f, 3.0f);
-	desc.roughness = 0.94f;
-	desc.metallic = 0.0f;
-	desc.normal_strength = 1.2f;
+	desc.uv_scale = rg_v2(1.0f / 0.55f, 1.0f / 0.55f);
+	/* The ORM pack already carries the family's roughness and metalness. */
+	desc.roughness = 1.0f;
+	desc.metallic = 1.0f;
+	desc.normal_strength = 1.0f;
 	desc.emissive = 0.0f;
 	desc.casts_shadow = 1;
 	desc.receives_shadow = 1;
@@ -565,9 +608,25 @@ static void rover_frame_low(rg_gfx_frame *frame)
 	rover_aim(frame, 3.0f, 7.6f, 1.15f, 0.55f, 44.0f);
 }
 
+/* A wheel close-up, for judging the tyre against the hub rather than guessing at
+   it in a wide shot. */
+static void rover_frame_tyre(rg_gfx_frame *frame)
+{
+	rg_demo_scene_sky(frame, &rover_sky_low);
+	rover_aim(frame, 1.9f, 3.3f, 0.80f, 0.42f, 42.0f);
+}
+
 RG_DEMO_SCENE(rover_hero) = {
 	.name = "rover",
 	.frame = rover_frame_hero,
+	.draw = rover_draw,
+	.reset = NULL,
+	.owns_ground = true,
+};
+
+RG_DEMO_SCENE(rover_tyre) = {
+	.name = "rover-tyre",
+	.frame = rover_frame_tyre,
 	.draw = rover_draw,
 	.reset = NULL,
 	.owns_ground = true,
