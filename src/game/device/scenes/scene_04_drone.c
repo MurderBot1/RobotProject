@@ -74,19 +74,19 @@ RG_DEMO_SCENE(drone_three_quarter) = {
 	.name = "drone-three-quarter",
 	.frame = drone_frame_three_quarter,
 	.draw = NULL,
-	.reset = NULL,
+	.reset = rg_demo_spawn_drone,
 };
 
 RG_DEMO_SCENE(drone_underside) = {
 	.name = "drone-underside",
 	.frame = drone_frame_underside,
 	.draw = NULL,
-	.reset = NULL,
+	.reset = rg_demo_spawn_drone,
 };
 
 RG_DEMO_SCENE(drone_modules) = {
 	.name = "drone-modules",
 	.frame = drone_frame_modules,
 	.draw = NULL,
-	.reset = NULL,
+	.reset = rg_demo_spawn_drone,
 };
