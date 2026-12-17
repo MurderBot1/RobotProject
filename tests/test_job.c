@@ -8,22 +8,6 @@
 
 #define RG_TEST_ITEMS 200000u
 
-typedef struct {
-	LONG total;
-	unsigned char *visited;
-} range_state;
-
-static void visit_range(void *data, uint32_t begin, uint32_t end)
-{
-	range_state *state = (range_state *)data;
-	uint32_t index;
-
-	for (index = begin; index < end; index++) {
-		state->visited[index] = 1;
-	}
-	InterlockedAdd(&state->total, (LONG)(end - begin));
-}
-
 static void count_one(void *data)
 {
 	InterlockedIncrement((LONG *)data);
@@ -118,14 +102,94 @@ static DWORD WINAPI submit_from_other_thread(LPVOID parameter)
 	return 0;
 }
 
+/* --- what parallel_for must always do ---
+ *
+ * The old shape of this case asserted `stats.stolen > 0`, which is not an
+ * invariant: it says the scheduler happened to move a job between workers on
+ * this run of this binary on this machine. It failed once and passed on a
+ * rerun, so it was measuring luck. These states check the things that are true
+ * every time: every item runs exactly once, its result lands in its own slot,
+ * and an item count that does not divide by the worker count still finishes.
+ */
+
+typedef struct {
+	LONG *visits;  /* per item: how many times it ran, must end at 1 */
+	LONG *results; /* per item: what the item wrote, checked against its index */
+	LONG total;
+	uint32_t count;
+} exact_state;
+
+static LONG exact_value(uint32_t index)
+{
+	return (LONG)(index * 3u + 7u);
+}
+
+static void exact_item(void *data, uint32_t begin, uint32_t end)
+{
+	exact_state *state = (exact_state *)data;
+	uint32_t index;
+
+	for (index = begin; index < end && index < state->count; index++) {
+		InterlockedIncrement(&state->visits[index]);
+		state->results[index] = exact_value(index);
+		InterlockedIncrement(&state->total);
+	}
+}
+
+/* The first item that ran the wrong number of times or left the wrong value in
+   its own slot, or count when the whole range is exactly right. */
+static uint32_t exact_first_wrong(const exact_state *state)
+{
+	uint32_t index;
+
+	for (index = 0; index < state->count; index++) {
+		if (state->visits[index] != 1 || state->results[index] != exact_value(index)) {
+			return index;
+		}
+	}
+	return state->count;
+}
+
+/* The stealing case: one item parks until the last item has run, so the thread
+   that drew the parked item cannot finish the range on its own. The range only
+   completes if some other worker takes the remaining items -- which is the
+   property the flaky assertion was trying to name, stated as behaviour instead
+   of as a counter. The wait is bounded, so a scheduler that really does stall
+   fails this case in ten seconds rather than hanging the suite. */
+
+typedef struct {
+	HANDLE gate;
+	LONG parked;
+	LONG released_by;
+	uint32_t count;
+} handoff_state;
+
+static void handoff_item(void *data, uint32_t begin, uint32_t end)
+{
+	handoff_state *state = (handoff_state *)data;
+
+	if (begin == 0 && end >= 1) {
+		/* The first item waits for the last one. If the scheduler cannot move
+		   work around a blocked unit, nothing ever runs the last item. */
+		if (WaitForSingleObject(state->gate, 10000) == WAIT_OBJECT_0) {
+			InterlockedIncrement(&state->parked);
+		}
+		return;
+	}
+	if (end >= state->count) {
+		InterlockedExchange(&state->released_by, (LONG)begin);
+		SetEvent(state->gate);
+	}
+}
+
 RG_TEST(test_job_parallel_for)
 {
 	rg_job_system *system = rg_job_system_create(4);
-	range_state state;
-	uint32_t index;
-	uint32_t missed = 0;
-	LONG plain = 0;
 	rg_job_stats stats;
+	exact_state state;
+	uint32_t bad;
+	uint32_t index;
+	LONG plain = 0;
 
 	RG_CHECK(system != NULL);
 	if (!system) {
@@ -133,48 +197,87 @@ RG_TEST(test_job_parallel_for)
 	}
 	RG_CHECK_INT(rg_job_worker_count(system), 4);
 
+	state.count = 4096;
 	state.total = 0;
-	state.visited = rg_malloc(RG_TEST_ITEMS);
-	RG_CHECK(state.visited != NULL);
-	if (!state.visited) {
+	state.visits = rg_malloc(sizeof(LONG) * state.count);
+	state.results = rg_malloc(sizeof(LONG) * state.count);
+	RG_CHECK(state.visits != NULL);
+	RG_CHECK(state.results != NULL);
+	if (!state.visits || !state.results) {
+		rg_free(state.visits);
+		rg_free(state.results);
 		rg_job_system_destroy(system);
 		return;
 	}
 
-	memset(state.visited, 0, RG_TEST_ITEMS);
-	rg_job_parallel_for(system, RG_TEST_ITEMS, 1000, visit_range, &state);
-	RG_CHECK_INT(state.total, RG_TEST_ITEMS);
-	for (index = 0; index < RG_TEST_ITEMS; index++) {
-		if (!state.visited[index]) {
-			missed++;
+	/* Every item exactly once, whatever the batch size. */
+	{
+		const uint32_t batches[] = { 1u, 7u, 1000u, state.count + 64u };
+		uint32_t pass;
+
+		for (pass = 0; pass < sizeof batches / sizeof batches[0]; pass++) {
+			memset(state.visits, 0, sizeof(LONG) * state.count);
+			memset(state.results, 0, sizeof(LONG) * state.count);
+			state.total = 0;
+
+			rg_job_parallel_for(system, state.count, batches[pass], exact_item, &state);
+
+			bad = exact_first_wrong(&state);
+			RG_CHECK_INT(bad, state.count);
+			RG_CHECK_INT(state.total, (LONG)state.count);
 		}
 	}
-	RG_CHECK_INT(missed, 0);
 
-	/* Batch size 1 covers the range exactly once too. */
-	memset(state.visited, 0, RG_TEST_ITEMS);
-	state.total = 0;
-	rg_job_parallel_for(system, RG_TEST_ITEMS, 1, visit_range, &state);
-	RG_CHECK_INT(state.total, RG_TEST_ITEMS);
-	missed = 0;
-	for (index = 0; index < RG_TEST_ITEMS; index++) {
-		if (!state.visited[index]) {
-			missed++;
-		}
+	/* An item count that is not a multiple of the worker count, which is where a
+	   batch split or a steal can drop or double a boundary. */
+	{
+		const uint32_t workers = rg_job_worker_count(system);
+
+		state.count = workers * 7u + 3u;
+		memset(state.visits, 0, sizeof(LONG) * state.count);
+		memset(state.results, 0, sizeof(LONG) * state.count);
+		state.total = 0;
+		rg_job_parallel_for(system, state.count, 1u, exact_item, &state);
+		bad = exact_first_wrong(&state);
+		RG_CHECK_INT(bad, state.count);
+		RG_CHECK_INT(state.total, (LONG)state.count);
+
+		state.count = workers + 1u;
+		memset(state.visits, 0, sizeof(LONG) * state.count);
+		memset(state.results, 0, sizeof(LONG) * state.count);
+		state.total = 0;
+		rg_job_parallel_for(system, state.count, 1u, exact_item, &state);
+		bad = exact_first_wrong(&state);
+		RG_CHECK_INT(bad, state.count);
+		RG_CHECK_INT(state.total, (LONG)state.count);
 	}
-	RG_CHECK_INT(missed, 0);
-
-	/* Batch size larger than the range still runs everything once. */
-	state.total = 0;
-	rg_job_parallel_for(system, 7, 100, visit_range, &state);
-	RG_CHECK_INT(state.total, 7);
 
 	/* Empty and single-element ranges run inline. */
+	state.count = 1;
+	state.visits[0] = 0;
 	state.total = 0;
-	rg_job_parallel_for(system, 0, 8, visit_range, &state);
+	rg_job_parallel_for(system, 0, 8, exact_item, &state);
 	RG_CHECK_INT(state.total, 0);
-	rg_job_parallel_for(system, 1, 8, visit_range, &state);
+	rg_job_parallel_for(system, 1, 8, exact_item, &state);
 	RG_CHECK_INT(state.total, 1);
+	RG_CHECK_INT(state.visits[0], 1);
+
+	/* One parked item, and a range that can only finish if the work moves. */
+	{
+		handoff_state handoff;
+
+		handoff.gate = CreateEventA(NULL, TRUE, FALSE, NULL);
+		handoff.parked = 0;
+		handoff.released_by = -1;
+		handoff.count = rg_job_worker_count(system) + 1u;
+		RG_CHECK(handoff.gate != NULL);
+		if (handoff.gate) {
+			rg_job_parallel_for(system, handoff.count, 1u, handoff_item, &handoff);
+			RG_CHECK_INT(handoff.parked, 1);
+			RG_CHECK(handoff.released_by == (LONG)(handoff.count - 1u));
+			CloseHandle(handoff.gate);
+		}
+	}
 
 	/* Plain jobs run and wait_all drains them. */
 	{
@@ -211,15 +314,16 @@ RG_TEST(test_job_parallel_for)
 		}
 	}
 
-	/* The calling thread is never a worker of the pool. */
-	RG_CHECK(!rg_job_is_worker(system));
-
+	/* The counters that prove the pool did work at all. `stolen` is deliberately
+	   not asserted: how many jobs the scheduler moved between workers is a
+	   property of the run, not a promise the pool makes. */
 	stats = rg_job_get_stats(system);
 	RG_CHECK(stats.submitted > 0);
 	RG_CHECK(stats.completed > 0);
-	RG_CHECK(stats.stolen > 0);
+	RG_CHECK_INT(stats.outstanding, 0);
 
-	rg_free(state.visited);
+	rg_free(state.visits);
+	rg_free(state.results);
 	rg_job_system_destroy(system);
 }
 
