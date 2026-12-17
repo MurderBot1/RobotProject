@@ -37,5 +37,20 @@ void test_view_screen_ray(void);
 void test_gfx_shadow_cascades(void);
 void test_gfx_cluster_index(void);
 void test_gfx_tonemap_math(void);
+void test_planet_definitions_are_valid(void);
+void test_planet_validate_repairs_anything(void);
+void test_planet_surface_is_deterministic(void);
+void test_planet_surface_is_continuous(void);
+void test_planet_curvature_is_a_sphere(void);
+void test_planet_mesh_and_physics_agree(void);
+void test_planet_normals_match_the_height_field(void);
+void test_planet_water_and_biomes(void);
+void test_planet_biomes_follow_climate(void);
+void test_planet_seeds_feel_different(void);
+void test_planet_surface_is_stable_across_the_stream_radius(void);
+void test_planet_landing_sites_are_usable(void);
+void test_planet_sun_and_sky(void);
+void test_planet_weather_is_deterministic(void);
+void test_planet_sample_cost(void);
 
 #endif
