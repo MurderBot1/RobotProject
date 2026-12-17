@@ -1,6 +1,13 @@
 -- RobotGame build script (premake5 + GCC/MinGW).
 --
---   premake5 gmake2 && make
+--   premake5 gmake2 && make config=release_x64
+--
+-- Targets:
+--   rgcore      headless logic: math, memory, jobs, png, scene, input, view,
+--               physics, procedural asset layer, renderer-side math. No device.
+--   rgplatform  device code: D3D11 renderer, WASAPI audio, diagnostics.
+--   RobotGame   the executable: win32 shell + game/demo.
+--   rgtests     console test runner, links rgcore only, never a device.
 --
 -- The app version is baked into the binary at compile time from the
 -- ROBOTGAME_VERSION environment variable so a release build reports exactly the
@@ -35,6 +42,27 @@ end
 os.mkdir(path.join(_MAIN_SCRIPT_DIR, "build/generated"))
 write_version_header()
 
+-- Every source directory is on the include path so a file can say
+-- #include "rg_math.h" or "core/math/rg_math.h" and get the same header.
+local include_paths = {
+	"src",
+	"src/core",
+	"src/core/math",
+	"src/core/mem",
+	"src/core/job",
+	"src/core/png",
+	"src/core/asset",
+	"src/gfx",
+	"src/gfx/passes",
+	"src/audio",
+	"src/scene",
+	"src/input",
+	"src/view",
+	"src/phys",
+	"src/win32",
+	"build/generated",
+}
+
 workspace "RobotGame"
 	location "."
 	configurations { "Debug", "Release" }
@@ -68,15 +96,13 @@ workspace "RobotGame"
 
 	filter {}
 
-	-- Self-contained executable: no libgcc/winpthread DLLs to ship beside the
-	-- updater (which has to move a single file into place).
 	linkoptions { "-static", "-static-libgcc" }
 	buildoptions { "-fno-common" }
 
 project "rgcore"
 	kind "StaticLib"
 	files { "src/core/**.c", "src/core/**.h" }
-	includedirs { "src/core" }
+	includedirs(include_paths)
 	warnings "Extra"
 	buildoptions { "-Wshadow" }
 	targetdir "bin/%{cfg.buildcfg}"
@@ -85,11 +111,10 @@ project "rgcore"
 project "RobotGame"
 	kind "WindowedApp"
 	files { "src/win32/**.c", "src/win32/**.h", "src/win32/**.rc" }
-	includedirs { "src/core", "src/win32", "build/generated" }
-	links { "rgcore", "user32", "gdi32", "shell32", "winhttp" }
+	includedirs(include_paths)
+	links { "rgcore", "user32", "gdi32", "shell32", "winhttp", "m" }
 	warnings "Extra"
 	buildoptions { "-Wshadow" }
-	-- wWinMain is the entry point, so the CRT needs the Unicode start-up stub.
 	linkoptions { "-municode" }
 	targetname "RobotGame"
 	targetdir "bin/%{cfg.buildcfg}"
@@ -98,8 +123,9 @@ project "RobotGame"
 project "rgtests"
 	kind "ConsoleApp"
 	files { "tests/**.c", "tests/**.h" }
-	includedirs { "src/core", "tests" }
-	links { "rgcore" }
+	includedirs(include_paths)
+	includedirs { "tests" }
+	links { "rgcore", "m" }
 	warnings "Extra"
 	buildoptions { "-Wshadow" }
 	targetname "rgtests"
