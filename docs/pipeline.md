@@ -45,7 +45,9 @@ every branch's base reachable, so a plain `git pull` is the whole procedure.
 - **not guaranteed:** a pull request is tested against `main` as it was when its
   run started. If `main` moves in those minutes and the two changes are
   incompatible in a way git does not see, the second one can still merge. A
-  merge queue is what closes that, and it cannot be enabled here (next section).
+  merge queue is what closes that, and it cannot be enabled here (next section);
+- **not guaranteed:** that the gate is the only way in. Anyone with write access
+  can bypass a ruleset, and the ruleset's bypass list is the record of who may.
 
 ## Why there is no merge queue
 
