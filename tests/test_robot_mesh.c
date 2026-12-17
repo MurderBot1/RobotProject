@@ -115,6 +115,10 @@ RG_TEST(test_mesh_parts_become_assets)
 			}
 			total += expected;
 			RG_CHECK_INT(mesh.bone_start[i + 1] - mesh.bone_start[i], expected);
+			/* And the range holds that bone's parts, not another bone's. */
+			for (p = mesh.bone_start[i]; p < mesh.bone_start[i + 1]; ++p) {
+				RG_CHECK_INT(body.parts[p].bone, i);
+			}
 		}
 		RG_CHECK_INT(total, body.count);
 	}
@@ -159,7 +163,9 @@ RG_TEST(test_mesh_extents_map_to_primitives)
 	part.size = rg_v3(0.4f, 0.2f, 0.3f);
 	RG_CHECK(rg_robot_part_primitive(&part, RG_ROBOT_LOD_HIGH, &desc));
 	RG_CHECK_INT(desc.kind, RG_PRIMITIVE_CUBE);
-	RG_CHECK(fabsf(desc.radius - 1.0f) < 1e-6f);
+	/* A unit cube: the generator spans +/-radius in x and z, so 0.5 gives 1 m. */
+	RG_CHECK(fabsf(desc.radius - 0.5f) < 1e-6f);
+	RG_CHECK(fabsf(desc.height - 1.0f) < 1e-6f);
 
 	/* A cylinder keeps a unit radius and length too, and the draw transform scales
 	   it, so every piston in the body is the same asset. */
@@ -168,6 +174,24 @@ RG_TEST(test_mesh_extents_map_to_primitives)
 	RG_CHECK_INT(desc.kind, RG_PRIMITIVE_CYLINDER);
 	RG_CHECK(fabsf(desc.radius - 1.0f) < 1e-6f);
 	RG_CHECK(fabsf(desc.height - 1.0f) < 1e-6f);
+
+	/* Generate the unit cube and scale it the way the draw list does: the result is
+	   the authored box, which is the claim the whole mapping rests on. */
+	{
+		rg_arena arena;
+		rg_mesh_data data;
+
+		memset(&data, 0, sizeof(data));
+		RG_CHECK(rg_arena_create(&arena, 4u * 1024u * 1024u, "robot_box"));
+		part.kind = RG_PRIM_BOX;
+		part.size = rg_v3(0.4f, 0.2f, 0.3f);
+		RG_CHECK(rg_robot_part_primitive(&part, RG_ROBOT_LOD_HIGH, &desc));
+		RG_CHECK(rg_mesh_generate_primitive(&desc, &data, &arena));
+		RG_CHECK(fabsf(data.bounds.max.x * part.size.x - part.size.x * 0.5f) < 1e-4f);
+		RG_CHECK(fabsf(data.bounds.max.y * part.size.y - part.size.y * 0.5f) < 1e-4f);
+		RG_CHECK(fabsf(data.bounds.max.z * part.size.z - part.size.z * 0.5f) < 1e-4f);
+		rg_arena_release(&arena);
+	}
 
 	/* A capsule cannot be squashed without turning its caps into ellipsoids, so it
 	   is authored at its real radius. */

@@ -20,6 +20,10 @@
  *  - Extents are per-axis, so box and cylinder parts scale a unit primitive; the
  *    other kinds are authored at their real size and scale 1. A renderer must use
  *    an inverse-transpose for normals when the scale is not uniform.
+ *  - Bone transforms are assumed to have uniform scale, as they do in this rig: a
+ *    non-uniformly scaled bone would skew its children's offsets.
+ *  - Bone transforms are assumed to have uniform scale (they are 1 in practice):
+ *    a non-uniformly scaled bone would skew its children's offsets.
  */
 
 #include <stdbool.h>
@@ -72,6 +76,9 @@ typedef struct {
 	/* Bone world transform times the part's local transform. */
 	rg_transform xform;
 	rg_asset_id mesh;
+	/* The mesh's index among the distinct meshes this body uses, so sorting by it
+	   groups draws that share a mesh without depending on asset-id numbering. */
+	uint16_t mesh_ordinal;
 	uint8_t material;
 	uint8_t flags;
 	uint8_t bone;
