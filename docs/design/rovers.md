@@ -244,6 +244,14 @@ those voices need: `speed`, `slip_speed`, `bump_impact`, per-wheel `spin`,
 
 ## Proof
 
+The binding has its own four cases in `tests/test_rover_phys.c`, run against a real
+`rg_phys_world` over the generated terrain rather than the analytic fixture: the wheel
+probes find the height field the physics layer knows about, a downward ray from above
+stops on the chassis while the rover's own ray passes through it to the ground, the
+synced body's position matches the model's pose, and a 600-tick full-throttle run
+travels 105 m with clearance staying in 0.66..1.00 m and ten airborne ticks, which is
+the same "does not sink, does not fly" bar the analytic driving case uses.
+
 Headless, in `tests/test_rover.c` and `tests/test_rover_control.c`, against analytic
 heightfields (flat, inclined and rippled) — no device, no window, no GPU. Twenty-two
 cases, run by `bin/Release/rgtests.exe`:
@@ -315,15 +323,28 @@ a model with a tested interface; the adapter, the geometry, the view, the audio 
 
 ## Module
 
-`src/rover/rg_rover.{h,c}` — built into `rgcore`, because it is headless. It consumes
-`rg_math` and nothing else yet: the world arrives through one raycast callback, so the
-model compiles and is tested with no physics layer, no device and no window. The test
-fixture is `tests/rover_fixture.h`, shared by the two test files.
+`src/rover/rg_rover.{h,c}` — the model, built into `rgcore` because it is headless. It
+consumes `rg_math` and nothing else: the world arrives through one raycast callback, so
+the model compiles and is tested with no physics layer, no device and no window. The
+test fixture is `tests/rover_fixture.h`, shared by the rover test files.
+
+`src/rover/rg_rover_phys.{h,c}` — the adapter that supplies that callback from the
+game's single `rg_phys_world`, and the chassis body other bodies collide with. Every
+wheel probe, belly probe and occlusion ray becomes one `rg_phys_raycast` against the
+same world the drones and the robot live in, so nothing has to know the rover exists
+twice. The chassis is registered as a kinematic box over the wheels' footprint: it
+carries the rover's pose and world velocity, so a drone that hits a rover hits the
+thing it can see, and an impulse from a character shoves the body without a second
+solver competing for the rover's mass. The rover's own rays skip that layer — a wheel
+must find the ground under the body it is bolted to, not the body itself — which is the
+one line of configuration the adapter exposes, along with the surface classifier the
+tyre model reads.
 
 ## Order of work
 
 1. This document, the model and its tests — landed headless, no renderer needed.
-2. The `rg_phys_*` world adapter, chassis, wheel and mast geometry through `rg_assets_*`
-   once the physics and asset layers are in the tree.
-3. `RG_VIEW_ROVER`, controls and audio.
-4. 1440p captures and the driving pass.
+2. `RG_VIEW_ROVER`, the driver and chase rigs, and the audio listener — landed with the
+   model's first PR.
+3. The `rg_phys_*` world adapter and the registered chassis body — landed once physics
+   was in the tree; the chassis, wheel and mast geometry through `rg_assets_*` follows.
+4. Motor and gravel audio, controls, and the 1440p captures of a real driving pass.
