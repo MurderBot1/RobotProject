@@ -617,7 +617,7 @@ static void spawn_anchor_props(rg_game *game)
 			rg_scene_destroy_deferred(game->scene, entity);
 			continue;
 		}
-		transform->local.position = rg_v3(x, drawn_height(game, x, z) + scale * 0.3f, z);
+		transform->local.position = rg_v3(x, rg_prop_seat_height(drawn_height(game, x, z), scale, RG_PROP_SINK_ANCHOR), z);
 		transform->local.rotation =
 			rg_quat_axis_angle(rg_v3_normalize(rg_v3(angle, 0.4f, -angle)), angle * 1.7f);
 		transform->local.scale = rg_v3(scale, scale * 0.8f, scale);
@@ -654,7 +654,7 @@ static void spawn_scenery(rg_game *game)
 			continue;
 		}
 
-		transform->local.position = rg_v3(x, drawn_height(game, x, z) - scale * 0.35f, z);
+		transform->local.position = rg_v3(x, rg_prop_seat_height(drawn_height(game, x, z), scale, RG_PROP_SINK_ROCK), z);
 		transform->local.rotation = rg_quat_from_to(rg_v3(0.0f, 1.0f, 0.0f), normal);
 		transform->local.scale = rg_v3(scale * (1.0f + 0.5f * rg_hash_to_unit((float)seed, 7.0f)),
 					       scale * (0.7f + 0.5f * rg_hash_to_unit((float)seed, 11.0f)),
@@ -684,7 +684,7 @@ static void spawn_scenery(rg_game *game)
 			continue;
 		}
 
-		transform->local.position = rg_v3(x, drawn_height(game, x, z) + scale * 0.6f, z);
+		transform->local.position = rg_v3(x, rg_prop_seat_height(drawn_height(game, x, z), scale, RG_PROP_SINK_BOULDER), z);
 		transform->local.rotation = rg_quat_axis_angle(
 			rg_v3_normalize(rg_v3(u - 0.5f, 0.2f, v - 0.5f)), u * RG_TAU);
 		transform->local.scale = rg_v3(scale * 0.5f, scale, scale * 0.5f);
