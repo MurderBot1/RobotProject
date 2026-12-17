@@ -66,11 +66,12 @@ jobs:
 
       - uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
-          # A full upgrade is what refreshes the package database; without it
-          # pacman cannot find mingw-w64-x86-64-gcc on a fresh runner.
+          # MINGW64 is deprecated upstream and its packages are no longer served,
+          # so CI builds with the UCRT64 toolchain. Both target Windows x64 with
+          # MinGW GCC and both produce a statically linked executable.
+          msystem: UCRT64
           update: true
-          install: mingw-w64-x86-64-gcc mingw-w64-x86-64-binutils make
+          install: mingw-w64-ucrt-x86-64-gcc mingw-w64-ucrt-x86-64-binutils make
 
       - name: Generate makefiles
         shell: msys2 {0}
