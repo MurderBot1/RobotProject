@@ -33,6 +33,8 @@
 #define RG_ROVER_BRAKE_TORQUE 1400.0f
 #define RG_ROVER_HANDBRAKE_TORQUE 1800.0f
 #define RG_ROVER_STEER_RATE 1.5708f
+#define RG_ROVER_STEER_LIMIT 0.5934f
+#define RG_ROVER_CRAB_SPEED 6.0f
 #define RG_ROVER_STEER_RETURN 3.1416f
 
 #define RG_ROVER_DRAG_COEFF 1.62f
@@ -41,7 +43,6 @@
 #define RG_ROVER_TRACTION_SLIP 1.1f
 #define RG_ROVER_TRACTION_TAU 0.02f
 #define RG_ROVER_PARKING_TORQUE 2600.0f
-#define RG_ROVER_PARKING_SPEED 0.4f
 #define RG_ROVER_PARKING_THROTTLE 0.05f
 #define RG_ROVER_CREEP_SPEED 0.5f
 #define RG_ROVER_CREEP_DAMPING 20000.0f
@@ -68,15 +69,15 @@ typedef struct {
 } surface_params;
 
 static const surface_params g_surface_params[RG_SURFACE_COUNT] = {
-	/* rock: crisp breakaway, no slope penalty, climbs to about 43Â° */
+	/* rock: crisp breakaway, no slope penalty */
 	{ 0.95f, 0.14f, 0.20f, 0.0f, 1.0f, 0.0f, 1.0f },
-	/* scree: lower peak, wider, gives up slowly above 15Â° */
+	/* scree: lower peak, wider peak, gives up slowly above 15 degrees */
 	{ 0.75f, 0.20f, 0.18f, RG_DEG(15.0f), RG_DEG(15.0f), 0.30f, 0.35f },
-	/* dust: needs more slip to bite and stalls around 24Â° */
+	/* dust: needs more slip to bite, and gives up on slopes */
 	{ 0.62f, 0.24f, 0.16f, RG_DEG(18.0f), RG_DEG(12.0f), 0.50f, 0.20f },
 };
 
-/* Front-left, front-right, mid-left, mid-right, rear-left, rear-right. The 4Â° of
+/* Front-left, front-right, mid-left, mid-right, rear-left, rear-right. The four degrees of
    camber leans each wheel out at the bottom. */
 static const rg_rover_wheel_spec g_wheel_specs[RG_ROVER_WHEEL_COUNT] = {
 	{ { -1.05f, 0.28f, -1.80f }, { -0.0698f, -0.9976f, 0.0f }, 0.5934f, 1.0f, true, true, false },
@@ -107,7 +108,7 @@ static float clamp_finite(float value, float lo, float hi)
 }
 
 /* Static load per wheel: the compression at which the spring alone carries the
-   rover's weight, solved from k0Â·x + k1Â·xÂ² = mg/6. */
+   rover's weight, solved from k0?*x + k1?*x?^2 = mg/6. */
 static float static_compression(float load)
 {
 	const float a = RG_ROVER_SPRING_PROGRESSIVE;
@@ -127,8 +128,8 @@ float rg_rover_friction_ratio(float normalised_slip)
 	if (!(normalised_slip > 0.0f)) {
 		return 0.0f;
 	}
-	/* sin(C·atan(B·s)) with C·atan(B) = pi/2 puts the peak of 1.0 exactly at
-	   s = 1, and C = 1.6 leaves the slide asymptote at sin(1.6·pi/2) = 0.588, so a
+	/* sin(C*atan(B*s)) with C*atan(B) = pi/2 puts the peak of 1.0 exactly at
+	   s = 1, and C = 1.6 leaves the slide asymptote at sin(1.6*pi/2) = 0.588, so a
 	   wheel that has lost grip keeps 59% of its peak force instead of none. */
 	return sinf(1.6f * atanf(1.4966058f * normalised_slip));
 }
@@ -221,21 +222,29 @@ static bool probe_wheel(const rg_rover *rover, const rg_rover_world *world,
 	if (!hit.hit) {
 		return false;
 	}
+	if (!rg_isfinite_f(hit.point.x) || !rg_isfinite_f(hit.point.y) || !rg_isfinite_f(hit.point.z) ||
+	    !rg_isfinite_f(hit.normal.x) || !rg_isfinite_f(hit.normal.y) ||
+	    !rg_isfinite_f(hit.normal.z)) {
+		return false;
+	}
 
 	/* The axis points down, so the normal-facing term is negative on any surface a
-	   wheel can drive on. A near-vertical face is not a contact. */
-	const float facing = rg_v3_dot(out->axis, hit.normal);
-	if (facing > -0.2f) {
+	   wheel can drive on. A near-vertical face is not a contact. Written in the
+	   negative so that a NaN from the world is rejected rather than accepted: a
+	   comparison against NaN is false, which would let it through the other way. */
+	const rg_vec3 normal = rg_v3_normalize(hit.normal);
+	const float facing = rg_v3_dot(out->axis, normal);
+	if (!(facing < -0.2f)) {
 		return false;
 	}
 
 	/* Distance along the axis from the anchor to where the wheel centre sits when
 	   the tyre touches the surface: the tyre is a sphere of radius r at the hub, so
 	   the hub must stand r clear of the surface plane along its normal. */
-	const float clearance = rg_v3_dot(rg_v3_sub(out->anchor, hit.point), hit.normal);
+	const float clearance = rg_v3_dot(rg_v3_sub(out->anchor, hit.point), normal);
 	const float length = (RG_ROVER_WHEEL_RADIUS - clearance) / facing;
 	const float compression = RG_ROVER_SUSPENSION_REST - length;
-	if (compression <= 0.0f) {
+	if (!(compression > 0.0f)) {
 		return false;
 	}
 
@@ -243,8 +252,8 @@ static bool probe_wheel(const rg_rover *rover, const rg_rover_world *world,
 	out->length = length;
 	out->compression = rg_clamp_f(compression, 0.0f, RG_ROVER_TRAVEL_LIMIT);
 	out->hub = rg_v3_add(out->anchor, rg_v3_scale(out->axis, length));
-	out->contact = rg_v3_sub(out->hub, rg_v3_scale(hit.normal, RG_ROVER_WHEEL_RADIUS));
-	out->normal = rg_v3_normalize(hit.normal);
+	out->contact = rg_v3_sub(out->hub, rg_v3_scale(normal, RG_ROVER_WHEEL_RADIUS));
+	out->normal = normal;
 	out->slope = acosf(clamp_finite(out->normal.y, -1.0f, 1.0f));
 	out->surface = hit.ground.surface;
 	if (out->surface < 0 || out->surface >= RG_SURFACE_COUNT) {
@@ -285,15 +294,19 @@ static void apply_force(rg_vec3 *force_sum, rg_vec3 *torque_sum, rg_vec3 offset,
 static void update_steering(rg_rover *rover, const rg_rover_controls *controls, float dt)
 {
 	const float target = clamp_finite(controls->steer, -1.0f, 1.0f);
+	/* Rate-limited at the wheel, not at the normalised input, so the front axle
+	   slews at the 90 deg/s the design says it does. */
 	const float rate = fabsf(target) > 0.01f ? RG_ROVER_STEER_RATE : RG_ROVER_STEER_RETURN;
-	rover->steer_angle = rg_move_toward(rover->steer_angle, target, rate * dt);
+	rover->steer_angle = rg_move_toward(rover->steer_angle, target, rate * dt / RG_ROVER_STEER_LIMIT);
+	rover->steer_angle = rg_clamp_f(rover->steer_angle, -1.0f, 1.0f);
 }
 
 /* One wheel's spin state: motor torque against the road reaction, then brakes.
    Applied whether or not the wheel is loaded, so an airborne wheel spins up. */
 static float integrate_wheel_spin(rg_rover_wheel *wheel, const rg_rover_wheel_spec *spec,
 				  const rg_rover_controls *controls, float h,
-				  float longitudinal_force, bool parking_hold)
+				  float longitudinal_force, bool parking_hold, bool grounded,
+				  float ground_speed)
 {
 	float drive = 0.0f;
 	if (spec->driven) {
@@ -301,23 +314,39 @@ static float integrate_wheel_spin(rg_rover_wheel *wheel, const rg_rover_wheel_sp
 			rg_clamp_f(1.0f - fabsf(wheel->spin) / RG_ROVER_MOTOR_SPEED, 0.0f, 1.0f);
 		drive = clamp_finite(controls->throttle, -1.0f, 1.0f) * RG_ROVER_MOTOR_TORQUE * falloff;
 
-		/* Traction control. The motors are sized so they can always spin the tyre —
-		   that is what makes the surface matter — so without a controller a
+		/* Traction control. The motors are sized so they can always spin the tyre -
+		   that is what makes the surface matter - so without a controller a
 		   full-throttle start would sit at thirty times peak slip and transfer
 		   almost nothing. Back the torque off smoothly as slip passes the peak.
 		   The envelope is a smooth 1/(1+x^2) rather than a ramp with flat ends, and
 		   it is filtered, because a bang-bang torque command chatters against the
 		   wheel's own inertia and turns into a rough on-off ride. */
-		if (wheel->grounded) {
+		{
+			/* Slip for the controller, loaded or not: an unloaded wheel spinning
+			   faster than the vehicle is doing nothing but building a very large slip
+			   to land with, which is exactly what a real controller reins in. */
+			float kappa = wheel->slip_ratio;
+			if (!grounded) {
+				const float surface_speed = wheel->spin * RG_ROVER_WHEEL_RADIUS;
+				kappa = (fabsf(surface_speed) - ground_speed) /
+					RG_ROVER_SLIP_REFERENCE *
+					(surface_speed >= 0.0f ? 1.0f : -1.0f);
+			}
 			const float peak = g_surface_params[wheel->surface].kappa_peak;
-			const float normalised = fabsf(wheel->slip_ratio) / (RG_ROVER_TRACTION_SLIP * peak);
-			const float target = 1.0f / (1.0f + normalised * normalised);
+			/* A rover standing still with its wheels off the ground is being dropped
+			   or lifted, not driving, and there its wheels are free to spin up. */
+			float normalised = fabsf(kappa) / peak;
+			if (!grounded && ground_speed < 2.0f) {
+				normalised = 0.0f;
+			}
+			/* Full torque up to the peak of the friction curve, then back off as
+			   1/x. Halving the torque exactly at the peak, as a 1/(1+x^2) envelope
+			   does, parks the wheel at about 70% of available grip and costs the
+			   rover eighteen degrees of climbing. */
+			const float target = normalised <= 1.0f ? 1.0f : 1.0f / normalised;
 			const float blend = rg_clamp01(h / RG_ROVER_TRACTION_TAU);
 			wheel->traction_scale += (target - wheel->traction_scale) * blend;
 			drive *= wheel->traction_scale;
-		} else {
-			const float blend = rg_clamp01(h / RG_ROVER_TRACTION_TAU);
-			wheel->traction_scale += (1.0f - wheel->traction_scale) * blend;
 		}
 	}
 	wheel->drive_torque = drive;
@@ -360,8 +389,10 @@ static void substep(rg_rover *rover, const rg_rover_world *world,
 	const float slope_limit = RG_ROVER_SLIP_REFERENCE;
 	/* Auto-hold, as every electric vehicle has: a rover left on a slope with no
 	   input must not roll into a ravine. Released by the throttle or the pedal. */
-	const bool parking_hold = rg_v3_length(rover->velocity) < RG_ROVER_PARKING_SPEED &&
-				  fabsf(controls->throttle) < RG_ROVER_PARKING_THROTTLE &&
+	/* The hold is on whenever there is no driver input. Gating it on speed as well
+	   let a rover on a slope faster than the gate roll away with the wheels free,
+	   which no brake does. */
+	const bool parking_hold = fabsf(controls->throttle) < RG_ROVER_PARKING_THROTTLE &&
 				  controls->brake < RG_ROVER_PARKING_THROTTLE;
 
 	rg_vec3 force_sum = rg_v3(0.0f, 0.0f, 0.0f);
@@ -399,7 +430,8 @@ static void substep(rg_rover *rover, const rg_rover_world *world,
 			wheel->hub_point = rg_v3_add(
 				anchor, rg_v3_scale(rg_quat_rotate_vec3(orientation, spec->axis),
 						    RG_ROVER_SUSPENSION_REST));
-			wheel->spin = integrate_wheel_spin(wheel, spec, controls, h, 0.0f, parking_hold);
+			wheel->spin = integrate_wheel_spin(wheel, spec, controls, h, 0.0f, parking_hold,
+							  false, rg_v3_length(rover->velocity));
 			continue;
 		}
 
@@ -446,8 +478,8 @@ static void substep(rg_rover *rover, const rg_rover_world *world,
 		wheel->slip_ratio = kappa;
 		wheel->slip_angle = alpha;
 		wheel->friction_usage = ratio;
-		wheel->slip_speed = sqrtf(powf(wheel->spin * RG_ROVER_WHEEL_RADIUS - vx, 2.0f) +
-					  vy * vy);
+		const float longitudinal_slip = wheel->spin * RG_ROVER_WHEEL_RADIUS - vx;
+		wheel->slip_speed = sqrtf(longitudinal_slip * longitudinal_slip + vy * vy);
 		/* A wheel spinning faster than the ground under it pushes the vehicle
 		   forward; a wheel sliding sideways is pushed back against the slide. */
 		float force_long = share * demand_long;
@@ -490,7 +522,8 @@ static void substep(rg_rover *rover, const rg_rover_world *world,
 		}
 
 		wheel->spin = integrate_wheel_spin(wheel, spec, controls, h,
-						  wheel->longitudinal_force, parking_hold);
+						  wheel->longitudinal_force, parking_hold, true,
+						  rg_v3_length(rover->velocity));
 	}
 
 	/* Belly: a convex crest must lift the body rather than let it sink through. */
@@ -507,9 +540,14 @@ static void substep(rg_rover *rover, const rg_rover_world *world,
 		if (!world->raycast(world->user, origin, down, 3.0f, &hit) || !hit.hit) {
 			continue;
 		}
+		if (!rg_isfinite_f(hit.point.x) || !rg_isfinite_f(hit.point.y) ||
+		    !rg_isfinite_f(hit.point.z) || !rg_isfinite_f(hit.normal.x) ||
+		    !rg_isfinite_f(hit.normal.y) || !rg_isfinite_f(hit.normal.z)) {
+			continue;
+		}
 		/* Positive only when the belly point is under the surface. */
 		float penetration = rg_v3_dot(rg_v3_sub(hit.point, point), hit.normal);
-		if (penetration <= 0.0f) {
+		if (!(penetration > 0.0f)) {
 			continue;
 		}
 		penetration = rg_clamp_f(penetration, 0.0f, RG_ROVER_BELLY_MAX_PENETRATION);
@@ -555,11 +593,48 @@ static void substep(rg_rover *rover, const rg_rover_world *world,
 			   orientation.w + 0.5f * h * derivative.w });
 	rover->angular_velocity = omega;
 
+	/* Nothing downstream may inherit a NaN: a solver that reaches a non-finite state
+	   stays there for ever, because every comparison against it is false. */
+	rover->velocity = rg_v3(clamp_finite(rover->velocity.x, -200.0f, 200.0f),
+				clamp_finite(rover->velocity.y, -200.0f, 200.0f),
+				clamp_finite(rover->velocity.z, -200.0f, 200.0f));
+	rover->position = rg_v3(clamp_finite(rover->position.x, -1e6f, 1e6f),
+				clamp_finite(rover->position.y, -1e6f, 1e6f),
+				clamp_finite(rover->position.z, -1e6f, 1e6f));
+	rover->angular_velocity = rg_v3(clamp_finite(rover->angular_velocity.x, -RG_ROVER_MAX_ANGULAR,
+						     RG_ROVER_MAX_ANGULAR),
+					clamp_finite(rover->angular_velocity.y, -RG_ROVER_MAX_ANGULAR,
+						     RG_ROVER_MAX_ANGULAR),
+					clamp_finite(rover->angular_velocity.z, -RG_ROVER_MAX_ANGULAR,
+						     RG_ROVER_MAX_ANGULAR));
+
+	/* Recovery hatch: a rover that ends up under the surface (spawned late against a
+	   streaming heightfield, or placed by a script) can never come back, because
+	   every probe looks downwards. One ray upwards finds the surface it is inside. */
+	int contacts = 0;
+	for (int i = 0; i < RG_ROVER_WHEEL_COUNT; ++i) {
+		contacts += rover->wheels[i].grounded ? 1 : 0;
+	}
+	if (contacts == 0 && world && world->raycast) {
+		const rg_vec3 origin = rg_v3_add(rover->position, rg_v3(0.0f, 0.5f, 0.0f));
+		rg_rover_hit above;
+		if (world->raycast(world->user, origin, rg_v3(0.0f, 1.0f, 0.0f), 12.0f, &above) &&
+		    above.hit && rg_isfinite_f(above.point.y) && rg_isfinite_f(above.point.x) &&
+		    rg_isfinite_f(above.point.z) && rg_isfinite_f(above.normal.x) &&
+		    rg_isfinite_f(above.normal.y) && rg_isfinite_f(above.normal.z)) {
+			const rg_vec3 normal = rg_v3_normalize(above.normal);
+			rover->position = rg_v3_add(above.point, rg_v3_scale(normal, 0.9f));
+			rover->velocity = rg_v3(0.0f, 0.0f, 0.0f);
+			rover->angular_velocity = rg_v3(0.0f, 0.0f, 0.0f);
+		}
+	}
 }
 
 static void compute_wheel_steering(rg_rover *rover, const rg_rover_controls *controls)
 {
-	const bool crab = controls->crab;
+	/* Crab is a low-speed manoeuvre: above walking pace the rear axle goes back to
+	   counter-phase steering. */
+	const bool crab = controls->crab && rover->speed < RG_ROVER_CRAB_SPEED;
 	for (int i = 0; i < RG_ROVER_WHEEL_COUNT; ++i) {
 		const rg_rover_wheel_spec *spec = &g_wheel_specs[i];
 		if (!spec->steered) {
@@ -568,7 +643,7 @@ static void compute_wheel_steering(rg_rover *rover, const rg_rover_controls *con
 		}
 		float angle = rover->steer_angle * spec->steer_limit;
 		if (spec->rear) {
-			angle *= crab ? 1.0f : -1.0f;
+			angle *= crab ? -spec->steer_sense : spec->steer_sense;
 		}
 		rover->wheels[i].steer_angle = angle;
 	}
@@ -603,6 +678,13 @@ void rg_rover_step(rg_rover *rover, const rg_rover_world *world,
 	}
 	rover->previous_position = rover->position;
 	rover->previous_orientation = rover->orientation;
+	/* A non-finite control is a bug upstream, and it must fail towards neutral: the
+	   clamp floor would read a NaN as full reverse or full left lock. */
+	rg_rover_controls safe = *controls;
+	if (!rg_isfinite_f(safe.throttle)) safe.throttle = 0.0f;
+	if (!rg_isfinite_f(safe.brake)) safe.brake = 0.0f;
+	if (!rg_isfinite_f(safe.steer)) safe.steer = 0.0f;
+	controls = &safe;
 	rover->throttle = controls->throttle;
 	rover->brake = controls->brake;
 
