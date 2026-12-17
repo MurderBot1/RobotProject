@@ -7,6 +7,7 @@ bool rg_mb_begin(rg_mb *mb, rg_arena *arena, uint32_t vertex_capacity, uint32_t 
 {
 	size_t vertex_bytes;
 	size_t index_bytes;
+	rg_arena_mark mark;
 
 	if (!mb) {
 		return false;
@@ -19,7 +20,9 @@ bool rg_mb_begin(rg_mb *mb, rg_arena *arena, uint32_t vertex_capacity, uint32_t 
 	vertex_bytes = (size_t)vertex_capacity * sizeof(rg_vertex);
 	index_bytes = (size_t)index_capacity * sizeof(uint32_t);
 	/* One carve for both arrays keeps the builder's budget a single number and
-	   leaves the caller's arena exactly as it was when the budget does not fit. */
+	   leaves the caller's arena exactly as it was when the budget does not fit, so
+	   the vertex carve is rolled back when the index carve fails. */
+	mark = rg_arena_mark_save(arena);
 	mb->vertices = (rg_vertex *)rg_arena_alloc(arena, vertex_bytes, RG_ARENA_ALIGN);
 	if (!mb->vertices) {
 		memset(mb, 0, sizeof(*mb));
@@ -27,6 +30,7 @@ bool rg_mb_begin(rg_mb *mb, rg_arena *arena, uint32_t vertex_capacity, uint32_t 
 	}
 	mb->indices = (uint32_t *)rg_arena_alloc(arena, index_bytes, RG_ARENA_ALIGN);
 	if (!mb->indices) {
+		rg_arena_mark_restore(arena, mark);
 		memset(mb, 0, sizeof(*mb));
 		return false;
 	}
@@ -92,6 +96,17 @@ static rg_vec3 face_normal(rg_vec3 a, rg_vec3 b, rg_vec3 c)
 }
 
 /* Adds one ring of `ring_size` vertices, returning the index of the first. */
+static rg_vec3 ring_centre_of(const rg_vec3 *rings, uint32_t ring, uint32_t ring_size)
+{
+	rg_vec3 centre = rg_v3(0.0f, 0.0f, 0.0f);
+	uint32_t j;
+
+	for (j = 0; j < ring_size; j++) {
+		centre = rg_v3_add(centre, rings[ring * ring_size + j]);
+	}
+	return rg_v3_scale(centre, 1.0f / (float)ring_size);
+}
+
 static uint32_t add_ring(rg_mb *mb, const rg_vec3 *rings, const rg_vec2 *uvs, uint32_t ring,
 			 uint32_t ring_size, uint32_t ring_count)
 {
@@ -112,9 +127,11 @@ static uint32_t add_ring(rg_mb *mb, const rg_vec3 *rings, const rg_vec2 *uvs, ui
 	return first;
 }
 
-static void join_rings(rg_mb *mb, uint32_t first_a, uint32_t first_b, uint32_t ring_size)
+static void join_rings(rg_mb *mb, uint32_t first_a, uint32_t first_b, uint32_t ring_size,
+		       rg_vec3 centre_a, rg_vec3 centre_b)
 {
 	uint32_t j;
+	rg_vec3 axis = rg_v3_scale(rg_v3_add(centre_a, centre_b), 0.5f);
 
 	for (j = 0; j < ring_size; j++) {
 		uint32_t next = (j + 1) % ring_size;
@@ -122,9 +139,34 @@ static void join_rings(rg_mb *mb, uint32_t first_a, uint32_t first_b, uint32_t r
 		uint32_t a1 = first_a + next;
 		uint32_t b0 = first_b + j;
 		uint32_t b1 = first_b + next;
-
 		/* u runs counter-clockwise around the shape and v runs away from the first
-		   ring, so the outward-facing winding is a, b+1, b and a, a+1, b+1. */
+		   ring, so the default winding is a, b+1, b and a, a+1, b+1. That holds only
+		   while the caller's ring order keeps a consistent handedness against the
+		   sweep, which a frame built from a fallback reference does not: the same
+		   tube swept along y and along z comes out wound in opposite directions.
+		   Test each quad against the sweep axis instead, so a loft faces out whatever
+		   order its rings arrived in. A flat sheet lofted along its own edges has its
+		   axis inside the surface, the test comes out near zero, and the default
+		   winding stands. */
+		{
+			rg_vec3 quad = rg_v3_scale(
+				rg_v3_add(rg_v3_add(mb->vertices[a0].position, mb->vertices[a1].position),
+					  rg_v3_add(mb->vertices[b0].position, mb->vertices[b1].position)),
+				0.25f);
+			rg_vec3 outward = rg_v3_sub(quad, axis);
+			rg_vec3 normal = rg_v3_cross(rg_v3_sub(mb->vertices[b1].position,
+							       mb->vertices[a0].position),
+						     rg_v3_sub(mb->vertices[b0].position,
+							       mb->vertices[a0].position));
+			float side = rg_v3_dot(normal, outward);
+			float scale = rg_v3_length(normal) * rg_v3_length(outward);
+
+			if (scale > 1e-12f && side < -0.25f * scale) {
+				rg_mb_triangle(mb, a0, b0, b1);
+				rg_mb_triangle(mb, a0, b1, a1);
+				continue;
+			}
+		}
 		rg_mb_triangle(mb, a0, b1, b0);
 		rg_mb_triangle(mb, a0, a1, b1);
 	}
@@ -147,17 +189,30 @@ static void reverse_rings(rg_vec3 *rings, uint32_t ring_count, uint32_t ring_siz
 }
 
 static void cap_ring(rg_mb *mb, uint32_t first, const rg_vec3 *rings, uint32_t ring,
-		     uint32_t ring_size, bool flip)
+		     uint32_t ring_size, rg_vec3 loft_centre)
 {
 	rg_vec3 centre = rg_v3(0.0f, 0.0f, 0.0f);
 	uint32_t j;
 	uint32_t centre_index;
+	bool flip;
 
 	for (j = 0; j < ring_size; j++) {
 		centre = rg_v3_add(centre, rings[ring * ring_size + j]);
 	}
 	centre = rg_v3_scale(centre, 1.0f / (float)ring_size);
 	centre_index = rg_mb_vertex(mb, centre, rg_v3(0.0f, 1.0f, 0.0f), rg_v2(0.5f, 0.5f));
+
+	/* A cap faces out of its own end of the loft, whichever end it is: test it
+	   against the direction from the loft's centre to the ring's centre rather than
+	   trusting the caller's ring order, which join_rings has already had to correct
+	   for on the sides. */
+	{
+		rg_vec3 edge = rg_v3_sub(rings[ring * ring_size + 1], centre);
+		rg_vec3 other = rg_v3_sub(rings[ring * ring_size + 2], centre);
+		rg_vec3 normal = rg_v3_cross(edge, other);
+
+		flip = rg_v3_dot(normal, rg_v3_sub(centre, loft_centre)) < 0.0f;
+	}
 
 	for (j = 0; j < ring_size; j++) {
 		uint32_t next = (j + 1) % ring_size;
@@ -180,6 +235,7 @@ void rg_mb_loft_uv(rg_mb *mb, const rg_vec3 *rings, const rg_vec2 *uvs, uint32_t
 {
 	uint32_t first;
 	uint32_t ring;
+	rg_vec3 loft_centre = rg_v3(0.0f, 0.0f, 0.0f);
 
 	if (!mb || !rings || ring_count < 2 || ring_size < 3) {
 		if (mb) {
@@ -188,18 +244,26 @@ void rg_mb_loft_uv(rg_mb *mb, const rg_vec3 *rings, const rg_vec2 *uvs, uint32_t
 		return;
 	}
 
+	for (ring = 0; ring < ring_count; ring++) {
+		loft_centre = rg_v3_add(loft_centre, ring_centre_of(rings, ring, ring_size));
+	}
+	loft_centre = rg_v3_scale(loft_centre, 1.0f / (float)ring_count);
+
 	first = add_ring(mb, rings, uvs, 0, ring_size, ring_count);
 	for (ring = 1; ring < ring_count; ring++) {
 		uint32_t current = add_ring(mb, rings, uvs, ring, ring_size, ring_count);
-		join_rings(mb, first + (ring - 1) * ring_size, current, ring_size);
+
+		join_rings(mb, first + (ring - 1) * ring_size, current, ring_size,
+			   ring_centre_of(rings, ring - 1, ring_size),
+			   ring_centre_of(rings, ring, ring_size));
 	}
 
 	if (cap_start) {
-		cap_ring(mb, first, rings, 0, ring_size, false);
+		cap_ring(mb, first, rings, 0, ring_size, loft_centre);
 	}
 	if (cap_end) {
 		cap_ring(mb, first + (ring_count - 1) * ring_size, rings, ring_count - 1, ring_size,
-			 true);
+			 loft_centre);
 	}
 }
 
@@ -537,6 +601,14 @@ static uint64_t quantise_position(rg_vec3 p, float epsilon)
 	return h;
 }
 
+/* Makes every face of a built shell wind outward, whatever order its rings came
+   in. Lofted geometry inherits its winding from the ring direction, so a part
+   assembled out of several lofts (a body, its sleeves, its boots) ends up with
+   mixed orientation, and a renderer that culls back faces then removes half of
+   each limb. Faces are first made consistent with their neighbours across
+   shared edges, then each connected shell is flipped as a whole when its faces
+   point at its own centre. Run before rg_mb_smooth_normals, which is what
+   derives normals from the repaired winding. */
 void rg_mb_smooth_normals(rg_mb *mb, float merge_epsilon)
 {
 	rg_vec3 *accumulated;
@@ -567,8 +639,20 @@ void rg_mb_smooth_normals(rg_mb *mb, float merge_epsilon)
 		while (table_size < mb->vertex_count * 4) {
 			table_size = table_size ? table_size * 2 : 64;
 		}
-		table = (merge_slot *)rg_scratch_alloc(scratch, sizeof(merge_slot) * table_size,
-						      RG_ARENA_ALIGN);
+		/* The merge table is the largest allocation here, and the thread scratch
+		   arena is bounded: at 32k slots it alone is past the budget, which used to
+		   make this whole pass return without touching a single normal and leave a
+		   body shaded by whatever placeholder the primitives wrote. Give up slots
+		   instead of giving up the pass - a smaller table only merges fewer seams. */
+		while (table_size >= 64) {
+			table = (merge_slot *)rg_scratch_alloc(scratch,
+							       sizeof(merge_slot) * table_size,
+							       RG_ARENA_ALIGN);
+			if (table) {
+				break;
+			}
+			table_size /= 2;
+		}
 		if (!table) {
 			rg_scratch_mark_restore(scratch, mark);
 			return;

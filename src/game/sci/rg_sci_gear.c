@@ -1605,7 +1605,7 @@ static void helmet_hard(const rg_sci_frame *frame, rg_mb *mb)
 	uint32_t k;
 
 	head_patch(frame, 0.52f, RG_TAU - 0.52f, -0.34f, 1.46f, 0.007f, 12, 6, mb);
-	head_rim(frame, 0.52f, RG_TAU - 0.52f, -0.34f, 1.46f, 0.006f, 0.008f, 0.002f, mb);
+	head_rim(frame, 0.52f, RG_TAU - 0.52f, -0.34f, 1.46f, 0.006f, 0.006f, 0.002f, mb);
 
 	/* Lamp on the brow. The housing is a patch of the skull, not a box: a flat
 	 * 48x38 mm plate laid on a head at 20 degrees of elevation lifts its lower
@@ -1617,11 +1617,11 @@ static void helmet_hard(const rg_sci_frame *frame, rg_mb *mb)
 	cylinder(mb, lamp, lamp_out, 0.010f, 0.003f, SEG_GEAR);
 
 	/* Chin strap: left rim, under the jaw, right rim, riding on the skull. */
-	jaw[0] = rg_v3(c.x + r.x * 1.02f, c.y - r.y * 0.10f, c.z + 0.006f);
+	jaw[0] = rg_v3(c.x + r.x * 0.96f, c.y - r.y * 0.10f, c.z + 0.006f);
 	jaw[1] = rg_v3(c.x + r.x * 0.84f, c.y - r.y * 0.56f, c.z - r.z * 0.28f);
 	jaw[2] = rg_v3(c.x, c.y - r.y * 0.80f, c.z - r.z * 0.56f);
 	jaw[3] = rg_v3(c.x - r.x * 0.84f, c.y - r.y * 0.56f, c.z - r.z * 0.28f);
-	jaw[4] = rg_v3(c.x - r.x * 1.02f, c.y - r.y * 0.10f, c.z + 0.006f);
+	jaw[4] = rg_v3(c.x - r.x * 0.96f, c.y - r.y * 0.10f, c.z + 0.006f);
 	for (k = 0; k < 5; k++) {
 		rg_vec3 from_centre = rg_v3_sub(jaw[k], c);
 
@@ -1630,7 +1630,7 @@ static void helmet_hard(const rg_sci_frame *frame, rg_mb *mb)
 								rg_max_f(rg_v3_length(from_centre),
 									 1e-4f)));
 	}
-	sweep_path(mb, jaw, 0.004f, 0.004f, 5, 4, false);
+	sweep_path(mb, jaw, 0.0035f, 0.0035f, 5, 4, false);
 }
 
 /* Transparent visor shell: the face plate, its hem, and the hard seal ring where it

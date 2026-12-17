@@ -1,3 +1,5 @@
+#include <string.h>
+
 #include "rg_sci_anim.h"
 
 #include <math.h>
@@ -1408,6 +1410,10 @@ void rg_sci_anim_pose(const rg_skeleton *skeleton, const rg_sci_appearance *appe
 		return;
 	}
 
+	/* A caller with no appearance still gets a body: the neutral stand-in has to be
+	   fully defined, because every pose reads stoop, head_forward, shoulder_roll,
+	   knee_bend, hip_tilt and weight_shift off it. */
+	memset(&neutral, 0, sizeof(neutral));
 	neutral.height = 1.75f;
 	neutral.shoulder_width = 0.42f;
 
