@@ -31,8 +31,11 @@ bool rg_robot_part_primitive(const rg_robot_part *part, rg_robot_lod lod,
 	}
 	switch (part->kind) {
 	case RG_PRIM_BOX:
-		/* Unit cube, scaled to the authored extents by the draw transform. */
+		/* The generator's cube spans +/-radius in x and z but +/-height/2 in y, so a
+		   unit cube is radius 0.5, height 1; the draw transform then scales it to the
+		   authored extents. */
 		desc = unit_desc(RG_PRIMITIVE_CUBE, lod);
+		desc.radius = 0.5f;
 		break;
 	case RG_PRIM_CYLINDER:
 		/* Unit radius and length in Y; the draw transform scales x/z by the
@@ -139,8 +142,9 @@ bool rg_robot_mesh_build(rg_assets *assets, const rg_robot_body *body, rg_robot_
 	}
 	out_mesh->asset_count = distinct_count;
 
-	/* Bone ranges come from the part table's own grouping, which the body builder
-	   fills; recompute them defensively so a hand-built table still works. */
+	/* A bone's parts must be contiguous for its range to mean anything, and the
+	   body builder emits them that way; prove it rather than assume it, because a
+	   wrong range would draw one bone's plate on another limb. */
 	{
 		uint16_t cursor = 0;
 
@@ -150,12 +154,20 @@ bool rg_robot_mesh_build(rg_assets *assets, const rg_robot_body *body, rg_robot_
 			out_mesh->bone_start[bone] = cursor;
 			for (i = 0; i < body->count; ++i) {
 				if (body->parts[i].bone == bone) {
+					if ((uint16_t)i != cursor + used) {
+						rg_robot_mesh_destroy(assets, out_mesh);
+						return false;
+					}
 					used++;
 				}
 			}
 			cursor = (uint16_t)(cursor + used);
 		}
 		out_mesh->bone_start[RG_BONE_COUNT] = cursor;
+		if (cursor != (uint16_t)body->count) {
+			rg_robot_mesh_destroy(assets, out_mesh);
+			return false;
+		}
 	}
 	return true;
 }
@@ -246,14 +258,40 @@ rg_material_desc rg_robot_material_desc(rg_robot_material material, rg_vec3 squa
 	return desc;
 }
 
+/* Index of this part's mesh among the distinct meshes, so the sort's last key is a
+   dense ordinal rather than a masked asset id. */
+static uint16_t mesh_ordinal_of(const rg_robot_mesh *mesh, uint32_t part)
+{
+	rg_asset_id id = mesh->parts[part];
+	uint16_t ordinal = 0;
+	uint32_t i;
+
+	for (i = 0; i < part; ++i) {
+		uint32_t j;
+		bool seen = false;
+
+		for (j = 0; j < i; ++j) {
+			if (mesh->parts[j] == id) {
+				seen = true;
+				break;
+			}
+		}
+		if (!seen) {
+			ordinal++;
+		}
+	}
+	return ordinal;
+}
+
 static uint32_t sort_key(const rg_robot_draw_item *item)
 {
 	uint32_t near_pass = (item->flags & RG_PART_FLAG_FIRST_PERSON) ? 0u : 1u;
 
-	/* Material inside pass, then bone: a limb's parts share a material range, so
-	   consecutive draws reuse the same pipeline and the same uniform block. */
-	return (near_pass << 24) | ((uint32_t)item->material << 16) | ((uint32_t)item->bone << 4) |
-	       (item->mesh & 0xFu);
+	/* Material inside pass, then bone, then the mesh's own index in the build: a
+	   limb's parts share a material range, so consecutive draws reuse the same
+	   pipeline and the same uniform block. */
+	return (near_pass << 30) | ((uint32_t)item->material << 22) | ((uint32_t)item->bone << 12) |
+	       (uint32_t)item->mesh_ordinal;
 }
 
 void rg_robot_draw_list_build(const rg_robot_body *body, const rg_robot_mesh *mesh,
@@ -279,6 +317,8 @@ void rg_robot_draw_list_build(const rg_robot_body *body, const rg_robot_mesh *me
 		}
 		memset(&item, 0, sizeof(item));
 		item.mesh = i < mesh->count ? mesh->parts[i] : RG_ASSET_NONE;
+		item.mesh_ordinal = i < mesh->count ? mesh_ordinal_of(mesh, i) : 0u;
+		item.mesh_ordinal = mesh_ordinal_of(mesh, i);
 		item.material = (uint8_t)part->material;
 		item.flags = part->flags;
 		item.bone = part->bone;
