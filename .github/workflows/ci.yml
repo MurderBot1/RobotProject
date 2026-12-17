@@ -44,15 +44,21 @@ jobs:
 
       - uses: msys2/setup-msys2@v2
         with:
-          # MINGW64 is deprecated upstream and its packages are no longer served,
-          # so CI builds with the UCRT64 toolchain. Both target Windows x64 with
-          # MinGW GCC and both produce a statically linked executable.
+          # MINGW64 is deprecated upstream, so CI uses the UCRT64 toolchain. Both
+          # target Windows x64 with MinGW GCC and produce a static executable.
           msystem: UCRT64
-          # mirror.msys2.org, the action's default, does not resolve from GitHub
-          # runners; repo.msys2.org serves the same packages.
-          mirror: https://repo.msys2.org/
-          update: true
-          install: mingw-w64-ucrt-x86-64-gcc mingw-w64-ucrt-x86-64-binutils make
+          update: false
+
+      # mirror.msys2.org, the default in the extracted mirrorlists, does not
+      # resolve from GitHub's runners; repo.msys2.org serves the same packages.
+      - name: Install the UCRT64 toolchain
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          sed -i 's|https://mirror.msys2.org|https://repo.msys2.org|g' /etc/pacman.d/mirrorlist.*
+          pacman -Sy --noconfirm
+          pacman -S --noconfirm --needed             mingw-w64-ucrt-x86-64-gcc mingw-w64-ucrt-x86-64-binutils make
+          gcc --version | head -n 1
 
       - name: Generate makefiles
         shell: msys2 {0}
