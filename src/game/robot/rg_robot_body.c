@@ -44,28 +44,33 @@ static rg_robot_part *push(rg_robot_body *body, rg_prim_kind kind, rg_robot_mate
 
 static void head(rg_robot_body *body)
 {
-	/* A low wedge with a single sensor bar: no face, so the head reads as a
-	   machine at any distance. */
-	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_HULL, RG_BONE_HEAD, S(0.26f, 0.16f, 0.28f),
-	     S(0.0f, 0.10f, -0.02f), NO_ROT, 0);
-	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_HULL, RG_BONE_HEAD, S(0.24f, 0.07f, 0.22f),
-	     S(0.0f, 0.0f, -0.03f), NO_ROT, 0);
-	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_HULL, RG_BONE_HEAD, S(0.20f, 0.04f, 0.20f),
-	     S(0.0f, 0.175f, -0.03f), NO_ROT, 0);
-	push(body, RG_PRIM_CYLINDER, RG_ROBOT_MAT_ACTUATOR, RG_BONE_HEAD, S(0.035f, 0.05f, 0.0f),
-	     S(0.0f, -0.03f, 0.0f), NO_ROT, 0);
-	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_EMITTER, RG_BONE_HEAD, S(0.24f, 0.030f, 0.015f),
-	     S(0.0f, 0.10f, -0.175f), NO_ROT, RG_PART_FLAG_EMISSIVE);
-	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_GLASS, RG_BONE_HEAD, S(0.255f, 0.055f, 0.02f),
-	     S(0.0f, 0.10f, -0.168f), NO_ROT, 0);
-	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_HULL, RG_BONE_HEAD, S(0.022f, 0.12f, 0.20f),
-	     S(0.140f, 0.10f, -0.01f), NO_ROT, 0);
-	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_HULL, RG_BONE_HEAD, S(0.022f, 0.12f, 0.20f),
-	     S(-0.140f, 0.10f, -0.01f), NO_ROT, 0);
-	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_ACTUATOR, RG_BONE_HEAD, S(0.18f, 0.05f, 0.03f),
-	     S(0.0f, 0.05f, 0.145f), NO_ROT, 0);
-	push(body, RG_PRIM_CYLINDER, RG_ROBOT_MAT_ACTUATOR, RG_BONE_HEAD, S(0.008f, 0.16f, 0.0f),
-	     S(0.11f, 0.21f, 0.10f), rot_z(-0.25f), 0);
+	/* One machined helmet: a single shell with a hard brow line and a recessed
+	   lens. The head is the only part a first-person player sees of themselves and
+	   the first thing anyone looks at, so it is one continuous form rather than a
+	   stack of plates, and the lens sits inside the shell instead of proud of it. */
+	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_HULL, RG_BONE_HEAD, S(0.30f, 0.20f, 0.34f),
+	     S(0.0f, 0.12f, -0.02f), NO_ROT, 0);
+	/* The brow: a lip that overhangs the lens, which is what makes a helmet read as
+	   a helmet rather than as a box. */
+	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_HULL, RG_BONE_HEAD, S(0.31f, 0.035f, 0.07f),
+	     S(0.0f, 0.205f, -0.165f), NO_ROT, 0);
+	/* The lens, set back inside the shell so its surround casts a line. */
+	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_GLASS, RG_BONE_HEAD, S(0.235f, 0.075f, 0.02f),
+	     S(0.0f, 0.135f, -0.168f), NO_ROT, 0);
+	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_EMITTER, RG_BONE_HEAD, S(0.20f, 0.012f, 0.012f),
+	     S(0.0f, 0.100f, -0.170f), NO_ROT, RG_PART_FLAG_EMISSIVE);
+	/* Jaw and cheek vents: the lower third narrows, so the silhouette has a chin. */
+	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_HULL, RG_BONE_HEAD, S(0.20f, 0.055f, 0.26f),
+	     S(0.0f, 0.005f, -0.03f), NO_ROT, 0);
+	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_ACTUATOR, RG_BONE_HEAD, S(0.018f, 0.05f, 0.13f),
+	     S(0.152f, 0.075f, -0.07f), NO_ROT, 0);
+	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_ACTUATOR, RG_BONE_HEAD, S(0.018f, 0.05f, 0.13f),
+	     S(-0.152f, 0.075f, -0.07f), NO_ROT, 0);
+	/* Rear heat sink and one short antenna, straight up so it reads as a mast. */
+	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_ACTUATOR, RG_BONE_HEAD, S(0.16f, 0.06f, 0.04f),
+	     S(0.0f, 0.13f, 0.155f), NO_ROT, 0);
+	push(body, RG_PRIM_CYLINDER, RG_ROBOT_MAT_ACTUATOR, RG_BONE_HEAD, S(0.010f, 0.10f, 0.0f),
+	     S(0.105f, 0.26f, 0.075f), NO_ROT, 0);
 }
 
 static void neck(rg_robot_body *body)
@@ -256,14 +261,23 @@ static void leg(rg_robot_body *body, rg_side side)
 	push(body, RG_PRIM_SPHERE, RG_ROBOT_MAT_ACTUATOR, shin, S(0.058f, 0.0f, 0.0f),
 	     S(0.0f, -0.45f, 0.0f), NO_ROT, 0);
 
-	/* Foot: a flat plate with a toe cap and a heel spur, wide enough to read as a
-	   machine's foot from above on the map. */
-	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_HULL, foot, S(0.145f, 0.062f, 0.28f),
-	     S(0.0f, -0.019f, -0.06f), NO_ROT, 0);
-	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_HULL, foot, S(0.12f, 0.038f, 0.11f),
-	     S(0.0f, -0.031f, -0.19f), NO_ROT, 0);
-	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_ACTUATOR, foot, S(0.075f, 0.05f, 0.075f),
-	     S(0.0f, -0.025f, 0.085f), NO_ROT, 0);
+	/* Foot: one sole that meets the ground along its whole length, with the ankle
+	   joint standing visibly above it. Separate heel and toe blocks under a narrow
+	   plate read as a hovering foot, which is the one thing a planted machine must
+	   never do. */
+	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_HULL, foot, S(0.155f, 0.05f, 0.34f),
+	     S(0.0f, -0.025f, -0.07f), NO_ROT, 0);
+	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_ACTUATOR, foot, S(0.13f, 0.012f, 0.30f),
+	     S(0.0f, -0.052f, -0.07f), NO_ROT, 0);
+	/* The toe: a lower wedge that shares the sole's bottom face, so the two read as
+	   one casting. */
+	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_HULL, foot, S(0.145f, 0.035f, 0.10f),
+	     S(0.0f, -0.0325f, -0.235f), NO_ROT, 0);
+	/* The ankle: a joint you can see, not a foot fused to a shin. */
+	push(body, RG_PRIM_CYLINDER, RG_ROBOT_MAT_ACTUATOR, foot, S(0.052f, 0.09f, 0.0f),
+	     S(0.0f, 0.025f, 0.01f), NO_ROT, 0);
+	push(body, RG_PRIM_SPHERE, RG_ROBOT_MAT_ACTUATOR, foot, S(0.05f, 0.0f, 0.0f),
+	     S(0.0f, 0.055f, 0.01f), NO_ROT, 0);
 }
 
 static void back_cannon(rg_robot_body *body)
