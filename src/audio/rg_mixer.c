@@ -32,6 +32,9 @@ void rg_synth_voice_render(void *storage, float pitch_scale, float gain_left, fl
 #define RG_MIXER_MAX_DISTANCE 250.0f
 #define RG_MIXER_SPEED_OF_SOUND 343.0f
 #define RG_MIXER_LIMITER_RELEASE 0.12f
+/* Control ramps advance in grains of this many frames: small enough that the ramp is
+   smooth, large enough that a 480-frame block is a handful of calls. */
+#define RG_MIXER_CONTROL_GRAIN 16u
 
 typedef struct {
 	rg_synth_patch patch;
@@ -40,6 +43,13 @@ typedef struct {
 	rg_vec3 velocity;
 	float amplitude;
 	float level;	/* published by the render thread: amplitude * envelope */
+	/* Continuous control, ramped inside the block (see rg_mixer_set_voice_level). */
+	float level_current;
+	float level_target;
+	float level_rate;	/* per sample, set when the target moves: a linear ramp */
+	float pitch_current;
+	float pitch_target;
+	float pitch_rate;
 	uint32_t generation;
 	uint32_t serial;
 	rg_audio_bus bus;
@@ -55,6 +65,13 @@ typedef struct {
 	float left;
 	float right;
 	float pitch;
+	float level_current;
+	float level_target;
+	float level_rate;	/* per sample, set when the target moves: a linear ramp */
+	float pitch_current;
+	float pitch_target;
+	float pitch_rate;
+	uint32_t ramp_samples;
 	uint32_t index;
 	uint32_t generation;
 } rg_render_entry;
@@ -70,6 +87,7 @@ struct rg_mixer {
 	float bus_gain[RG_BUS_COUNT];	/* index 0 is the master bus */
 	float limiter_gain;
 	float limiter_release_coef;
+	uint32_t ramp_samples;	/* RG_MIXER_CONTROL_RAMP_SECONDS in samples, at least 1 */
 	uint32_t next_serial;
 	uint32_t stolen_total;
 	rg_mixer_stats stats;
@@ -164,6 +182,12 @@ static void assign_slot(rg_mixer *mixer, uint32_t index, const rg_synth_patch *p
 	voice->position = position;
 	voice->velocity = rg_v3(0.0f, 0.0f, 0.0f);
 	voice->amplitude = rg_clamp01(patch->amplitude);
+	voice->level_current = 1.0f;
+	voice->level_target = 1.0f;
+	voice->level_rate = 0.0f;
+	voice->pitch_current = 1.0f;
+	voice->pitch_target = 1.0f;
+	voice->pitch_rate = 0.0f;
 	/* Until the first block measures it, assume a fresh note is at its peak. */
 	voice->level = voice->amplitude;
 	voice->bus = bus;
@@ -207,6 +231,10 @@ rg_mixer *rg_mixer_create(uint32_t sample_rate, uint32_t max_voices)
 	mixer->limiter_gain = 1.0f;
 	mixer->limiter_release_coef =
 		1.0f - expf(-1.0f / (RG_MIXER_LIMITER_RELEASE * (float)sample_rate));
+	mixer->ramp_samples = (uint32_t)(RG_MIXER_CONTROL_RAMP_SECONDS * (float)sample_rate);
+	if (mixer->ramp_samples == 0u) {
+		mixer->ramp_samples = 1u;
+	}
 	vec3_write(mixer->listener.position, rg_v3(0.0f, 0.0f, 0.0f));
 	vec3_write(mixer->listener.right, rg_v3(1.0f, 0.0f, 0.0f));
 	vec3_write(mixer->listener.forward, rg_v3(0.0f, 0.0f, -1.0f));
@@ -271,6 +299,10 @@ void rg_mixer_set_sample_rate(rg_mixer *mixer, uint32_t sample_rate)
 	mixer->sample_rate = sample_rate;
 	mixer->limiter_release_coef =
 		1.0f - expf(-1.0f / (RG_MIXER_LIMITER_RELEASE * (float)sample_rate));
+	mixer->ramp_samples = (uint32_t)(RG_MIXER_CONTROL_RAMP_SECONDS * (float)sample_rate);
+	if (mixer->ramp_samples == 0u) {
+		mixer->ramp_samples = 1u;
+	}
 	for (i = 0; i < mixer->max_voices; i++) {
 		/* Every voice is rebuilt at the new rate on the next block, which is
 		 * exact when this happens before the device has rendered anything. */
@@ -377,6 +409,79 @@ void rg_mixer_move_voice(rg_mixer *mixer, rg_voice voice_handle, rg_vec3 positio
 	ReleaseSRWLockExclusive(&mixer->lock);
 }
 
+void rg_mixer_set_voice_level(rg_mixer *mixer, rg_voice voice_handle, float level)
+{
+	rg_mixer_voice *voice;
+
+	if (!mixer) {
+		return;
+	}
+	if (!rg_isfinite_f(level)) {
+		level = 0.0f;
+	}
+	level = rg_clamp_f(level, 0.0f, RG_MIXER_LEVEL_MAX);
+
+	AcquireSRWLockExclusive(&mixer->lock);
+	voice = slot_for_handle(mixer, voice_handle);
+	if (voice) {
+		voice->level_target = level;
+		voice->level_rate =
+			(level - voice->level_current) / (float)mixer->ramp_samples;
+	}
+	ReleaseSRWLockExclusive(&mixer->lock);
+}
+
+void rg_mixer_set_voice_pitch(rg_mixer *mixer, rg_voice voice_handle, float ratio)
+{
+	rg_mixer_voice *voice;
+
+	if (!mixer) {
+		return;
+	}
+	if (!rg_isfinite_f(ratio)) {
+		ratio = 1.0f;
+	}
+	ratio = rg_clamp_f(ratio, RG_MIXER_PITCH_MIN, RG_MIXER_PITCH_MAX);
+
+	AcquireSRWLockExclusive(&mixer->lock);
+	voice = slot_for_handle(mixer, voice_handle);
+	if (voice) {
+		voice->pitch_target = ratio;
+		voice->pitch_rate =
+			(ratio - voice->pitch_current) / (float)mixer->ramp_samples;
+	}
+	ReleaseSRWLockExclusive(&mixer->lock);
+}
+
+void rg_mixer_set_voice(rg_mixer *mixer, rg_voice voice_handle, float level, float ratio)
+{
+	rg_mixer_voice *voice;
+
+	if (!mixer) {
+		return;
+	}
+	if (!rg_isfinite_f(level)) {
+		level = 0.0f;
+	}
+	if (!rg_isfinite_f(ratio)) {
+		ratio = 1.0f;
+	}
+	level = rg_clamp_f(level, 0.0f, RG_MIXER_LEVEL_MAX);
+	ratio = rg_clamp_f(ratio, RG_MIXER_PITCH_MIN, RG_MIXER_PITCH_MAX);
+
+	AcquireSRWLockExclusive(&mixer->lock);
+	voice = slot_for_handle(mixer, voice_handle);
+	if (voice) {
+		voice->level_target = level;
+		voice->level_rate =
+			(level - voice->level_current) / (float)mixer->ramp_samples;
+		voice->pitch_target = ratio;
+		voice->pitch_rate =
+			(ratio - voice->pitch_current) / (float)mixer->ramp_samples;
+	}
+	ReleaseSRWLockExclusive(&mixer->lock);
+}
+
 void rg_mixer_set_listener(rg_mixer *mixer, const rg_audio_listener *listener)
 {
 	if (!mixer || !listener) {
@@ -467,6 +572,13 @@ static void build_render_entry(rg_mixer *mixer, uint32_t index, rg_render_entry 
 	entry->left = left * distance_gain * bus_gain;
 	entry->right = right * distance_gain * bus_gain;
 	entry->pitch = pitch;
+	entry->level_current = voice->level_current;
+	entry->level_target = voice->level_target;
+	entry->level_rate = voice->level_rate;
+	entry->pitch_current = voice->pitch_current;
+	entry->pitch_target = voice->pitch_target;
+	entry->pitch_rate = voice->pitch_rate;
+	entry->ramp_samples = mixer->ramp_samples;
 	entry->index = index;
 	entry->generation = voice->generation;
 }
@@ -568,9 +680,37 @@ void rg_mixer_render(rg_mixer *mixer, float *out, uint32_t frames)
 	ReleaseSRWLockExclusive(&mixer->lock);
 
 	for (i = 0; i < count; i++) {
-		const rg_render_entry *entry = &mixer->render_list[i];
-		rg_synth_voice_render(entry->state, entry->pitch, entry->left, entry->right, out,
-				      frames);
+		rg_render_entry *entry = &mixer->render_list[i];
+		uint32_t offset = 0;
+
+		/* The level and pitch ramps are advanced here, in grains, rather than once
+		   per block: a control value that steps at a block edge is audible as a
+		   zipper on a held note, which is exactly what a rover engine under a
+		   steady throttle is. */
+		while (offset < frames) {
+			const uint32_t grain = (frames - offset) < RG_MIXER_CONTROL_GRAIN
+						       ? (frames - offset)
+						       : RG_MIXER_CONTROL_GRAIN;
+
+			/* A linear ramp, so a level asked for in RG_MIXER_CONTROL_RAMP_SECONDS
+			   arrives in exactly that time: an exponential approach never quite
+			   reaches zero, and "silent" has to mean silent. */
+			entry->level_current += entry->level_rate * (float)grain;
+			if (entry->level_rate > 0.0f ? entry->level_current >= entry->level_target
+						    : entry->level_current <= entry->level_target) {
+				entry->level_current = entry->level_target;
+			}
+			entry->pitch_current += entry->pitch_rate * (float)grain;
+			if (entry->pitch_rate > 0.0f ? entry->pitch_current >= entry->pitch_target
+						    : entry->pitch_current <= entry->pitch_target) {
+				entry->pitch_current = entry->pitch_target;
+			}
+			rg_synth_voice_render(entry->state, entry->pitch * entry->pitch_current,
+					      entry->left * entry->level_current,
+					      entry->right * entry->level_current, out + offset * 2u,
+					      grain);
+			offset += grain;
+		}
 	}
 
 	AcquireSRWLockExclusive(&mixer->lock);
@@ -582,6 +722,8 @@ void rg_mixer_render(rg_mixer *mixer, float *out, uint32_t frames)
 			continue;
 		}
 		voice->level = rg_synth_voice_level(entry->state);
+		voice->level_current = entry->level_current;
+		voice->pitch_current = entry->pitch_current;
 		if (rg_synth_voice_done(entry->state)) {
 			voice->active = false;
 		}
