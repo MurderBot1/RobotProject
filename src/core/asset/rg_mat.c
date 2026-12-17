@@ -1,0 +1,686 @@
+#include "rg_mat.h"
+
+#include <math.h>
+#include <string.h>
+
+#include "../core/math/rg_noise.h"
+
+/* Material generation.
+ *
+ * One pattern evaluation per texel, then one packing pass. The pattern pass writes
+ * a small per-texel record (relief, roughness, metallic, cavity, tone, wear,
+ * emissive, micro) into a temporary field; the packing pass turns that into the
+ * three maps and derives the normal from the relief of the neighbouring texels, so
+ * no pattern is evaluated twice and the normal, the colour and the ORM pack are
+ * guaranteed to describe the same surface.
+ *
+ * Tiling: every frequency is an integer number of cycles across the tile and every
+ * noise lookup goes through rg_tileable_fbm2 with that cycle count as its lattice
+ * period. Opposite edges therefore match exactly, including the normal map, whose
+ * gradient wraps. Anisotropic fields scale one axis by an integer multiple of the
+ * other, which keeps the wrap exact.
+ */
+
+#define RG_MAT_MIN_SIZE 64u
+#define RG_MAT_MAX_SIZE 4096u
+
+typedef struct {
+	const char *name;
+	rg_vec3 tint;	   /* primary colour */
+	rg_vec3 accent;	   /* wear, second colour, dust */
+	float tile_metres;
+	float wear;
+	float roughness;
+	float metallic;
+	float relief_metres; /* world height amplitude of the pattern's 0..1 range */
+	float ao_floor;	     /* how dark a fully occluded seam gets */
+	float cavity_gain;   /* how strongly relief curvature occludes */
+	uint32_t macro_cycles;
+	uint32_t meso_cycles;
+	uint32_t micro_cycles;
+	bool supported;
+} mat_family_def;
+
+/* Authored defaults. A family's numbers are its identity: the roughness band, the
+ * metalness, the relief and the three frequencies are what make it readable at 1:1
+ * next to another family, so they live here and nowhere else. */
+static const mat_family_def g_family[RG_MAT_FAMILY_COUNT] = {
+	[RG_MAT_PAINTED_METAL] = { "painted_metal", { 0.30f, 0.36f, 0.27f }, { 0.62f, 0.63f, 0.65f },
+				   1.20f, 0.35f, 0.46f, 0.0f, 0.0016f, 0.38f, 3.5f, 2u, 18u, 190u, true },
+	[RG_MAT_BARE_METAL] = { "bare_metal", { 0.55f, 0.56f, 0.58f }, { 0.33f, 0.34f, 0.36f },
+				1.00f, 0.25f, 0.28f, 1.0f, 0.0009f, 0.55f, 3.0f, 2u, 26u, 210u, false },
+	[RG_MAT_MACHINED_METAL] = { "machined_metal", { 0.58f, 0.59f, 0.60f },
+				    { 0.36f, 0.36f, 0.37f }, 0.80f, 0.15f, 0.32f, 1.0f, 0.0008f,
+				    0.55f, 3.0f, 2u, 40u, 260u, false },
+	[RG_MAT_ANODISED] = { "anodised", { 0.12f, 0.14f, 0.19f }, { 0.70f, 0.71f, 0.72f }, 1.00f,
+			      0.10f, 0.32f, 0.65f, 0.0006f, 0.55f, 3.0f, 2u, 30u, 220u, false },
+	[RG_MAT_CARBON] = { "carbon", { 0.055f, 0.057f, 0.062f }, { 0.14f, 0.145f, 0.15f }, 0.55f,
+			    0.05f, 0.30f, 0.10f, 0.0008f, 0.60f, 3.0f, 2u, 24u, 200u, false },
+	[RG_MAT_GUNMETAL] = { "gunmetal", { 0.27f, 0.28f, 0.30f }, { 0.44f, 0.45f, 0.47f }, 1.10f,
+			      0.45f, 0.42f, 1.0f, 0.0015f, 0.40f, 3.5f, 2u, 20u, 180u, false },
+	[RG_MAT_RUBBER] = { "rubber", { 0.055f, 0.055f, 0.057f }, { 0.12f, 0.12f, 0.12f }, 0.55f,
+			    0.10f, 0.88f, 0.0f, 0.0020f, 0.50f, 3.0f, 3u, 26u, 200u, false },
+	[RG_MAT_GLASS] = { "glass", { 0.030f, 0.034f, 0.038f }, { 0.75f, 0.78f, 0.80f }, 1.60f,
+			   0.05f, 0.05f, 0.0f, 0.0002f, 0.85f, 1.5f, 1u, 6u, 90u, false },
+	[RG_MAT_PLASTIC] = { "plastic", { 0.16f, 0.17f, 0.19f }, { 0.30f, 0.31f, 0.33f }, 0.70f,
+			     0.05f, 0.34f, 0.0f, 0.0004f, 0.75f, 2.0f, 2u, 14u, 160u, false },
+	[RG_MAT_EMISSIVE] = { "emissive", { 0.10f, 0.12f, 0.14f }, { 0.60f, 0.85f, 1.0f }, 0.60f,
+			      0.0f, 0.30f, 0.0f, 0.0004f, 0.70f, 2.0f, 2u, 12u, 140u, false },
+	[RG_MAT_ROCK] = { "rock", { 0.40f, 0.37f, 0.335f }, { 0.44f, 0.395f, 0.33f }, 2.40f, 0.40f,
+			  0.80f, 0.0f, 0.030f, 0.25f, 3.0f, 3u, 22u, 240u, true },
+	[RG_MAT_DUST] = { "dust", { 0.52f, 0.44f, 0.34f }, { 0.62f, 0.55f, 0.44f }, 1.60f, 0.15f,
+			  0.88f, 0.0f, 0.006f, 0.60f, 2.0f, 3u, 24u, 260u, false },
+	[RG_MAT_ICE] = { "ice", { 0.62f, 0.74f, 0.80f }, { 0.86f, 0.92f, 0.96f }, 2.00f, 0.10f,
+			 0.14f, 0.0f, 0.004f, 0.55f, 2.5f, 2u, 16u, 180u, false },
+	[RG_MAT_HIDE] = { "hide", { 0.26f, 0.24f, 0.20f }, { 0.34f, 0.20f, 0.16f }, 1.10f, 0.20f,
+			  0.56f, 0.0f, 0.0045f, 0.45f, 3.0f, 3u, 14u, 150u, false },
+	[RG_MAT_SKIN] = { "skin", { 0.62f, 0.47f, 0.39f }, { 0.52f, 0.34f, 0.29f }, 0.42f, 0.10f,
+			  0.52f, 0.0f, 0.0007f, 0.70f, 2.0f, 2u, 20u, 260u, false },
+	[RG_MAT_CLOTH] = { "cloth", { 0.30f, 0.32f, 0.28f }, { 0.20f, 0.21f, 0.19f }, 0.40f, 0.10f,
+			   0.90f, 0.0f, 0.0014f, 0.55f, 2.5f, 3u, 30u, 240u, false },
+};
+
+/* One texel of the pattern field. Roughness and metallic are bytes because the
+ * maps they end up in are bytes and quantising them earlier loses nothing; the
+ * relief stays a float because the normal is derived from its gradient. */
+typedef struct {
+	float height;
+	uint8_t roughness;
+	uint8_t metallic;
+	uint8_t cavity;
+	uint8_t tone;
+	uint8_t wear;
+	uint8_t emissive;
+	uint8_t micro;
+	uint8_t pad;
+} mat_texel;
+
+typedef struct {
+	const rg_mat_desc *desc;
+	const mat_family_def *def;
+	rg_mat_bands bands;
+	rg_vec3 tint;
+	rg_vec3 accent;
+	float tile_metres;
+	float wear;
+	float detail;
+	uint32_t seed;
+} mat_ctx;
+
+static uint8_t mat_byte(float value)
+{
+	float scaled = rg_clamp01(value) * 255.0f + 0.5f;
+
+	return (uint8_t)scaled;
+}
+
+static uint32_t mat_gcd(uint32_t a, uint32_t b)
+{
+	while (b != 0u) {
+		uint32_t t = a % b;
+
+		a = b;
+		b = t;
+	}
+	return a == 0u ? 1u : a;
+}
+
+/* Tileable fractal noise at `cycles` across the tile, in [-1, 1]. */
+static float mat_noise(const mat_ctx *c, float u, float v, uint32_t cycles, int octaves,
+		       uint32_t salt)
+{
+	rg_fbm_desc desc;
+	float period = (float)cycles;
+
+	desc.octaves = octaves;
+	desc.frequency = 1.0f;
+	desc.lacunarity = 2.0f;
+	desc.gain = 0.5f;
+	desc.seed = c->seed + salt * 0x85ebca6bu;
+	return rg_tileable_fbm2(desc, u * period, v * period, period);
+}
+
+/* Anisotropic noise: `cycles` along one axis and an integer multiple along the
+ * other. The lattice period is the smaller count's divisor, so the tile still
+ * wraps exactly and the field reads as streaks rather than as a stretched pattern
+ * that repeats. */
+static float mat_streak(const mat_ctx *c, float u, float v, uint32_t across, uint32_t multiple,
+			int octaves, uint32_t salt)
+{
+	rg_fbm_desc desc;
+	uint32_t cycles_along = across * multiple;
+	uint32_t period = mat_gcd(across, cycles_along);
+
+	desc.octaves = octaves;
+	desc.frequency = 1.0f;
+	desc.lacunarity = 2.0f;
+	desc.gain = 0.5f;
+	desc.seed = c->seed + salt * 0x85ebca6bu;
+	if (c->desc->anisotropy) {
+		return rg_tileable_fbm2(desc, u * (float)cycles_along, v * (float)across,
+					(float)period);
+	}
+	return rg_tileable_fbm2(desc, u * (float)across, v * (float)cycles_along, (float)period);
+}
+
+/* Tileable cellular noise: nearest and second-nearest feature distances, plus the
+ * nearest cell's identifier in [0, 1). The lattice wraps at `cells`, so a cell on
+ * the tile edge finds the feature that continues on the opposite edge. */
+static void mat_cells(float u, float v, uint32_t cells, uint32_t seed, float *out_f1,
+		      float *out_f2, float *out_id)
+{
+	float x = u * (float)cells;
+	float y = v * (float)cells;
+	int32_t base_x = (int32_t)floorf(x);
+	int32_t base_y = (int32_t)floorf(y);
+	float best = 8.0f;
+	float second = 8.0f;
+	float best_id = 0.0f;
+	int32_t dy;
+
+	for (dy = -1; dy <= 1; dy++) {
+		int32_t dx;
+
+		for (dx = -1; dx <= 1; dx++) {
+			int32_t cx = base_x + dx;
+			int32_t cy = base_y + dy;
+			int32_t wx = ((cx % (int32_t)cells) + (int32_t)cells) % (int32_t)cells;
+			int32_t wy = ((cy % (int32_t)cells) + (int32_t)cells) % (int32_t)cells;
+			uint32_t h = rg_hash_u32((uint32_t)wx * 73856093u ^ (uint32_t)wy * 19349663u ^
+						 seed);
+			float fx = (float)cx + (float)(h & 0xffffu) * (1.0f / 65535.0f);
+			float fy = (float)cy + (float)((h >> 16) & 0xffffu) * (1.0f / 65535.0f);
+			float d = sqrtf((fx - x) * (fx - x) + (fy - y) * (fy - y));
+
+			if (d < best) {
+				second = best;
+				best = d;
+				best_id = (float)(rg_hash_u32(h) & 0xffffffu) * (1.0f / 16777215.0f);
+			} else if (d < second) {
+				second = d;
+			}
+		}
+	}
+	*out_f1 = best;
+	*out_f2 = second;
+	*out_id = best_id;
+}
+
+/* --- painted metal -------------------------------------------------------
+ *
+ * A sprayed coat over steel. What tells it apart from bare metal is that the
+ * specular is dielectric (no metalness) until wear breaks through, the relief is
+ * the coat's own orange peel rather than tooling, and the wear is a field of
+ * chipped islands with bright metal in them, not a uniform fade.
+ */
+static void mat_paint_field(const mat_ctx *c, float u, float v, mat_texel *t)
+{
+	float macro = mat_noise(c, u, v, c->def->macro_cycles, 3, 11u);
+	float peel = mat_noise(c, u, v, c->def->meso_cycles, 3, 12u);
+	float pit = mat_noise(c, u, v, c->def->meso_cycles * 3u, 2, 13u);
+	float grain = mat_noise(c, u, v, c->def->micro_cycles, 2, 14u) * 0.5f + 0.5f;
+	/* Thin lines along the grain: one axis carries many more cycles than the
+	 * other, so the noise reads as scratches instead of blobs. */
+	float scratch = mat_streak(c, u, v, c->def->meso_cycles / 2u, 40u, 2, 15u);
+	float chip = mat_noise(c, u, v, c->def->meso_cycles * 2u, 3, 16u) * 0.5f + 0.5f;
+	float scratch_mask = 1.0f - rg_clamp01(fabsf(scratch) * 26.0f);
+	/* Wear is the tops of a broken field: most of the coat survives, a minority of
+	 * islands are through to metal. Raising `wear` moves the threshold, not the
+	 * amplitude, so a lightly worn panel still has whole paint. */
+	float wear_threshold = 0.90f - 0.55f * c->wear;
+	float chip_amount = rg_smoothstep_f(wear_threshold, wear_threshold + 0.10f, chip);
+	float wear = rg_clamp01(chip_amount + scratch_mask * 0.65f * c->wear);
+
+	t->height = 0.55f + macro * 0.05f * c->bands.weight[RG_MAT_BAND_MACRO] +
+		    (peel * 0.055f + pit * 0.03f) * c->detail * c->bands.weight[RG_MAT_BAND_MESO] +
+		    grain * 0.02f * c->detail * c->bands.weight[RG_MAT_BAND_MICRO];
+	t->height = rg_clamp01(t->height - wear * 0.10f);
+	t->roughness = mat_byte(rg_clamp01(c->def->roughness + peel * 0.05f + grain * 0.05f -
+					   wear * 0.20f));
+	/* Paint is dielectric; only the worn islands are metal, and they are polished by
+	 * the same wear that removed the coat. */
+	t->metallic = mat_byte(wear);
+	t->cavity = mat_byte(rg_clamp01(1.0f - rg_max_f(0.0f, pit) * 0.35f - scratch_mask * 0.2f));
+	t->tone = mat_byte(macro * 0.5f + 0.5f);
+	t->wear = mat_byte(wear);
+	t->emissive = 0u;
+	t->micro = mat_byte(grain);
+}
+
+/* --- rock ----------------------------------------------------------------
+ *
+ * Bedded mineral. The macro band is the bedding planes and the plate structure,
+ * the meso band is the crack network between plates, the micro band is the grain
+ * the surface takes a raking light from. Colour follows the same bands: the strata
+ * tone varies, the cracks are dark, and dust settles into the low places.
+ */
+static void mat_rock_field(const mat_ctx *c, float u, float v, mat_texel *t)
+{
+	float warp = mat_noise(c, u, v, c->def->macro_cycles, 3, 21u);
+	float bedding = 0.5f + 0.5f * sinf((v * (float)c->def->macro_cycles + warp * 0.55f) * RG_TAU);
+	float plate = mat_noise(c, u, v, c->def->macro_cycles, 5, 22u) * 0.5f + 0.5f;
+	float detail = mat_noise(c, u, v, c->def->meso_cycles, 4, 23u) * 0.5f + 0.5f;
+	float grain = mat_noise(c, u, v, c->def->micro_cycles, 2, 24u) * 0.5f + 0.5f;
+	float f1;
+	float f2;
+	float cell_id;
+
+	mat_cells(u, v, c->def->meso_cycles / 2u, c->seed + 0x51ed270bu, &f1, &f2, &cell_id);
+	/* A crack is where two plates nearly meet: the gap between the nearest and the
+	 * second-nearest feature goes to zero on the boundary between cells. */
+	{
+		float gap = rg_clamp01((f2 - f1) * 14.0f);
+		/* The crack network is meso detail: at a distance it has to fade with the
+		   band that carries it, or the far texture keeps a full-strength seam pattern
+		   its relief no longer has. */
+		float crack = (1.0f - rg_smoothstep_f(0.0f, 0.25f, gap)) *
+			      c->bands.weight[RG_MAT_BAND_MESO];
+		float plates = cell_id * c->bands.weight[RG_MAT_BAND_MESO];
+
+		t->height = 0.45f + (plate - 0.5f) * 0.55f * c->bands.weight[RG_MAT_BAND_MACRO] +
+			    (bedding - 0.5f) * 0.10f * c->bands.weight[RG_MAT_BAND_MACRO] +
+			    (detail - 0.5f) * 0.32f * c->detail * c->bands.weight[RG_MAT_BAND_MESO] +
+			    (grain - 0.5f) * 0.12f * c->detail * c->bands.weight[RG_MAT_BAND_MICRO];
+		t->height = rg_clamp01(t->height - crack * 0.30f);
+		t->roughness = mat_byte(rg_clamp01(c->def->roughness + (detail - 0.5f) * 0.16f +
+						   crack * 0.08f - (grain - 0.5f) * 0.05f));
+		t->metallic = 0u;
+		t->cavity = mat_byte(rg_clamp01(1.0f - crack * 0.75f - (1.0f - plate) * 0.15f));
+		t->tone = mat_byte(rg_clamp01(bedding * 0.45f + plate * 0.35f + plates * 0.20f));
+		t->wear = mat_byte(rg_clamp01((1.0f - crack) * 0.6f + (grain - 0.5f) * 0.4f));
+		t->emissive = 0u;
+		t->micro = mat_byte(grain);
+	}
+}
+
+static void mat_field(const mat_ctx *c, float u, float v, mat_texel *t)
+{
+	switch (c->desc->family) {
+	case RG_MAT_PAINTED_METAL:
+		mat_paint_field(c, u, v, t);
+		break;
+	case RG_MAT_ROCK:
+		mat_rock_field(c, u, v, t);
+		break;
+	default:
+		memset(t, 0, sizeof(*t));
+		break;
+	}
+}
+
+/* --- colour -------------------------------------------------------------- */
+
+static void mat_palette(const mat_ctx *c, const mat_texel *t, rg_vec3 *out_colour)
+{
+	float wear = (float)t->wear * (1.0f / 255.0f);
+	float cavity = (float)t->cavity * (1.0f / 255.0f);
+	float tone = (float)t->tone * (1.0f / 255.0f);
+	float micro = (float)t->micro * (1.0f / 255.0f);
+	rg_vec3 colour;
+
+	switch (c->desc->family) {
+	case RG_MAT_PAINTED_METAL: {
+		/* Coat over steel: paint where the coat survives, bare metal where it does
+		 * not, and the cavity darkens both as grime collects. */
+		rg_vec3 paint = rg_v3_scale(c->tint, 0.86f + 0.28f * tone);
+
+		colour = rg_v3_lerp(paint, c->accent, wear);
+		colour = rg_v3_scale(colour, 0.78f + 0.22f * cavity);
+		colour = rg_v3_scale(colour, 0.96f + 0.08f * micro);
+		break;
+	}
+	case RG_MAT_ROCK: {
+		/* Mineral: the strata tone runs between the dark and light ends of the tint,
+		 * dust film settles on exposed plates, and the seams stay dark. */
+		rg_vec3 dark = rg_v3_scale(c->tint, 0.55f);
+		rg_vec3 light = rg_v3_scale(c->tint, 1.25f);
+
+		colour = rg_v3_lerp(dark, light, rg_smoothstep_f(0.15f, 0.85f, tone));
+		colour = rg_v3_lerp(colour, c->accent, 0.18f * tone * (1.0f - wear));
+		colour = rg_v3_scale(colour, 0.62f + 0.38f * cavity);
+		colour = rg_v3_scale(colour, 0.94f + 0.12f * micro);
+		break;
+	}
+	default:
+		colour = c->tint;
+		break;
+	}
+
+	out_colour->x = rg_clamp01(colour.x);
+	out_colour->y = rg_clamp01(colour.y);
+	out_colour->z = rg_clamp01(colour.z);
+}
+
+/* --- description --- */
+
+void rg_mat_desc_default(rg_mat_family family, rg_mat_desc *out)
+{
+	const mat_family_def *def;
+
+	if (out == NULL) {
+		return;
+	}
+	if (family >= RG_MAT_FAMILY_COUNT) {
+		family = RG_MAT_ROCK;
+	}
+	def = &g_family[family];
+	memset(out, 0, sizeof(*out));
+	out->family = family;
+	out->seed = 0u;
+	out->tint = def->tint;
+	out->accent = def->accent;
+	out->tile_metres = def->tile_metres;
+	out->wear = def->wear;
+	out->roughness_bias = 0.0f;
+	out->metallic_bias = 0.0f;
+	out->normal_strength = 1.0f;
+	out->detail = 1.0f;
+	out->emissive = 0.0f;
+	out->anisotropy = 0u;
+}
+
+const char *rg_mat_family_name(rg_mat_family family)
+{
+	if (family >= RG_MAT_FAMILY_COUNT) {
+		return "unknown";
+	}
+	return g_family[family].name;
+}
+
+bool rg_mat_family_supported(rg_mat_family family)
+{
+	return family < RG_MAT_FAMILY_COUNT && g_family[family].supported;
+}
+
+void rg_mat_bands_full(rg_mat_bands *out)
+{
+	int band;
+
+	if (out == NULL) {
+		return;
+	}
+	for (band = 0; band < RG_MAT_BAND_COUNT; band++) {
+		out->weight[band] = 1.0f;
+	}
+}
+
+void rg_mat_bands_at_distance(float metres, rg_mat_bands *out)
+{
+	if (out == NULL) {
+		return;
+	}
+	if (!(metres > 0.0f)) {
+		metres = 0.0f;
+	}
+	/* The macro band is the surface's shape and never fades. The other two fade over
+	 * overlapping windows so no distance has two bands switching at once, and each
+	 * fade is a smoothstep: the composition loses its fine detail gradually rather
+	 * than dropping an octave at a threshold the eye can find. */
+	out->weight[RG_MAT_BAND_MACRO] = 1.0f;
+	out->weight[RG_MAT_BAND_MESO] = 1.0f - rg_smoothstep_f(20.0f, 90.0f, metres);
+	out->weight[RG_MAT_BAND_MICRO] = 1.0f - rg_smoothstep_f(0.6f, 3.0f, metres);
+}
+
+uint64_t rg_mat_key(const rg_mat_desc *desc, uint32_t size)
+{
+	rg_mat_desc copy;
+
+	if (desc == NULL) {
+		return 0u;
+	}
+	/* Zeroed first so the struct's padding can never take part in the key: two
+	   descriptors that differ only in padding must be the same asset. */
+	memset(&copy, 0, sizeof(copy));
+	copy = *desc;
+	return rg_hash_bytes(&copy, sizeof(copy)) ^ rg_hash_u64((uint64_t)size << 32);
+}
+
+/* --- generation --- */
+
+static size_t mat_field_bytes(uint32_t size)
+{
+	return (size_t)size * (size_t)size * sizeof(mat_texel);
+}
+
+static uint32_t mat_map_bytes(uint32_t size)
+{
+	return (uint32_t)((size_t)size * (size_t)size * 4u);
+}
+
+size_t rg_mat_arena_bytes(uint32_t size)
+{
+	if (size < RG_MAT_MIN_SIZE) {
+		size = RG_MAT_MIN_SIZE;
+	}
+	if (size > RG_MAT_MAX_SIZE) {
+		size = RG_MAT_MAX_SIZE;
+	}
+	/* The pattern field, the height copy the normal is derived from, and the three
+	   maps, plus alignment slack. */
+	return mat_field_bytes(size) + (size_t)size * (size_t)size * sizeof(float) +
+	       (size_t)mat_map_bytes(size) * 3u + 64u;
+}
+
+void rg_mat_normal_from_height(const float *height, uint32_t size, float texel_metres,
+			       float relief_metres, float strength, uint8_t *out_rgba)
+{
+	uint32_t y;
+	float metres = texel_metres > 0.0f ? texel_metres : 1.0f;
+	float gain = relief_metres * (strength > 0.0f ? strength : 0.0f) / (2.0f * metres);
+
+	if (height == NULL || out_rgba == NULL || size == 0u) {
+		return;
+	}
+
+	for (y = 0; y < size; y++) {
+		uint32_t x;
+
+		for (x = 0; x < size; x++) {
+			uint32_t left = (x + size - 1u) % size;
+			uint32_t right = (x + 1u) % size;
+			uint32_t up = (y + size - 1u) % size;
+			uint32_t down = (y + 1u) % size;
+			float dhdu = (height[(size_t)y * size + right] - height[(size_t)y * size + left]) *
+				     gain;
+			float dhdv = (height[(size_t)down * size + x] - height[(size_t)up * size + x]) *
+				     gain;
+			rg_vec3 normal = rg_v3_normalize(rg_v3(-dhdu, -dhdv, 1.0f));
+			uint8_t *texel = out_rgba + ((size_t)y * size + x) * 4u;
+
+			texel[0] = mat_byte(normal.x * 0.5f + 0.5f);
+			texel[1] = mat_byte(normal.y * 0.5f + 0.5f);
+			texel[2] = mat_byte(normal.z * 0.5f + 0.5f);
+			texel[3] = 255u;
+		}
+	}
+}
+
+void rg_mat_projection_weights(rg_vec3 normal, float sharpness, float slope_blend,
+			       float out_weights[3])
+{
+	rg_vec3 n = rg_v3_normalize(normal);
+	float ax = fabsf(n.x);
+	float ay = fabsf(n.y);
+	float az = fabsf(n.z);
+	float exponent = sharpness >= 1.0f ? sharpness : 8.0f;
+	float slope = 1.0f - rg_clamp01(ay);
+	float bias = 1.0f + rg_clamp01(slope_blend) * slope * 2.0f;
+	float wx = powf(ax, exponent) * bias;
+	float wy = powf(ay, exponent);
+	float wz = powf(az, exponent) * bias;
+	float total = wx + wy + wz;
+
+	if (!(total > 1e-6f)) {
+		out_weights[0] = 0.0f;
+		out_weights[1] = 1.0f;
+		out_weights[2] = 0.0f;
+		return;
+	}
+	out_weights[0] = wx / total;
+	out_weights[1] = wy / total;
+	out_weights[2] = wz / total;
+}
+
+bool rg_mat_generate(const rg_mat_desc *desc, uint32_t size, rg_mat_maps *out, rg_arena *arena)
+{
+	rg_mat_bands bands;
+
+	rg_mat_bands_full(&bands);
+	return rg_mat_generate_bands(desc, size, &bands, out, arena);
+}
+
+bool rg_mat_generate_bands(const rg_mat_desc *desc, uint32_t size, const rg_mat_bands *bands,
+			   rg_mat_maps *out, rg_arena *arena)
+{
+	mat_ctx ctx;
+	mat_texel *field;
+	rg_arena_mark mark;
+	rg_arena_mark temporary;
+	uint32_t bytes;
+	uint32_t x;
+	uint32_t y;
+	rg_vec3 albedo_sum = rg_v3(0.0f, 0.0f, 0.0f);
+	float roughness_sum = 0.0f;
+	float metallic_sum = 0.0f;
+	float emissive_sum = 0.0f;
+
+	if (desc == NULL || out == NULL || arena == NULL) {
+		return false;
+	}
+	if (!rg_mat_family_supported(desc->family)) {
+		return false;
+	}
+	if (size < RG_MAT_MIN_SIZE) {
+		size = RG_MAT_MIN_SIZE;
+	}
+	if (size > RG_MAT_MAX_SIZE) {
+		size = RG_MAT_MAX_SIZE;
+	}
+
+	memset(out, 0, sizeof(*out));
+	mark = rg_arena_mark_save(arena);
+	bytes = mat_map_bytes(size);
+	out->albedo = (uint8_t *)rg_arena_alloc(arena, bytes, 16u);
+	out->normal = (uint8_t *)rg_arena_alloc(arena, bytes, 16u);
+	out->orm = (uint8_t *)rg_arena_alloc(arena, bytes, 16u);
+	/* The pattern field and the height copy are temporaries: they are carved after
+	 * this second mark and released before returning, while the three maps live on
+	 * above the first mark and belong to the caller. */
+	temporary = rg_arena_mark_save(arena);
+	field = (mat_texel *)rg_arena_alloc(arena, mat_field_bytes(size), 16u);
+	if (field == NULL || out->albedo == NULL || out->normal == NULL || out->orm == NULL) {
+		memset(out, 0, sizeof(*out));
+		rg_arena_mark_restore(arena, mark);
+		return false;
+	}
+
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.desc = desc;
+	ctx.def = &g_family[desc->family];
+	ctx.seed = rg_hash_u32(desc->seed ^ ((uint32_t)desc->family + 1u) * 0x9e3779b9u);
+	ctx.bands = *bands;
+	ctx.tint = rg_v3(desc->tint.x > 0.0f ? desc->tint.x : ctx.def->tint.x,
+			 desc->tint.y > 0.0f ? desc->tint.y : ctx.def->tint.y,
+			 desc->tint.z > 0.0f ? desc->tint.z : ctx.def->tint.z);
+	ctx.accent = rg_v3(desc->accent.x > 0.0f ? desc->accent.x : ctx.def->accent.x,
+			   desc->accent.y > 0.0f ? desc->accent.y : ctx.def->accent.y,
+			   desc->accent.z > 0.0f ? desc->accent.z : ctx.def->accent.z);
+	ctx.tile_metres = desc->tile_metres > 0.0f ? desc->tile_metres : ctx.def->tile_metres;
+	ctx.wear = desc->wear >= 0.0f ? rg_clamp01(desc->wear) : ctx.def->wear;
+	ctx.detail = desc->detail > 0.0f ? desc->detail : 1.0f;
+
+	/* Pass 1: the pattern, one evaluation per texel. */
+	for (y = 0; y < size; y++) {
+		float v = ((float)y + 0.5f) / (float)size;
+
+		for (x = 0; x < size; x++) {
+			float u = ((float)x + 0.5f) / (float)size;
+
+			mat_field(&ctx, u, v, &field[(size_t)y * size + x]);
+		}
+	}
+
+	/* Pass 2: relief to normals, field to colour and to the ORM pack. */
+	{
+		float *heights = (float *)rg_arena_alloc(arena, (size_t)size * size * sizeof(float), 16u);
+
+		if (heights == NULL) {
+			memset(out, 0, sizeof(*out));
+			rg_arena_mark_restore(arena, mark);
+			return false;
+		}
+		for (y = 0; y < size; y++) {
+			for (x = 0; x < size; x++) {
+				heights[(size_t)y * size + x] = field[(size_t)y * size + x].height;
+			}
+		}
+		rg_mat_normal_from_height(heights, size, ctx.tile_metres / (float)size,
+					  ctx.def->relief_metres,
+					  desc->normal_strength > 0.0f ? desc->normal_strength : 1.0f,
+					  out->normal);
+	}
+
+	for (y = 0; y < size; y++) {
+		uint32_t up = (y + size - 1u) % size;
+		uint32_t down = (y + 1u) % size;
+
+		for (x = 0; x < size; x++) {
+			uint32_t left = (x + size - 1u) % size;
+			uint32_t right = (x + 1u) % size;
+			const mat_texel *t = &field[(size_t)y * size + x];
+			float cavity_relief = rg_max_f(
+				0.0f, ((field[(size_t)y * size + left].height +
+					field[(size_t)y * size + right].height +
+					field[(size_t)up * size + x].height +
+					field[(size_t)down * size + x].height) *
+					       0.25f -
+				       t->height) *
+					      ctx.def->cavity_gain * 8.0f);
+			float cavity = (float)t->cavity * (1.0f / 255.0f);
+			float ao = rg_clamp01(cavity * (1.0f - cavity_relief));
+			float roughness = rg_clamp01((float)t->roughness * (1.0f / 255.0f) +
+						     desc->roughness_bias);
+			float metallic = rg_clamp01((float)t->metallic * (1.0f / 255.0f) +
+						    desc->metallic_bias);
+			rg_vec3 colour;
+			uint8_t *albedo_texel = out->albedo + ((size_t)y * size + x) * 4u;
+			uint8_t *orm_texel = out->orm + ((size_t)y * size + x) * 4u;
+
+			mat_palette(&ctx, t, &colour);
+			albedo_texel[0] = mat_byte(colour.x);
+			albedo_texel[1] = mat_byte(colour.y);
+			albedo_texel[2] = mat_byte(colour.z);
+			albedo_texel[3] = 255u;
+
+			ao = ctx.def->ao_floor + (1.0f - ctx.def->ao_floor) * ao;
+			orm_texel[0] = mat_byte(ao);
+			orm_texel[1] = mat_byte(roughness);
+			orm_texel[2] = mat_byte(metallic);
+			orm_texel[3] = 255u;
+
+			albedo_sum = rg_v3_add(albedo_sum, colour);
+			roughness_sum += roughness;
+			metallic_sum += metallic;
+			emissive_sum += (float)t->emissive * (1.0f / 255.0f) * desc->emissive;
+		}
+	}
+
+	{
+		float inv = 1.0f / (float)((size_t)size * size);
+
+		out->average_albedo = rg_v3(albedo_sum.x * inv, albedo_sum.y * inv,
+					    albedo_sum.z * inv);
+	}
+
+	out->size = size;
+	out->family = desc->family;
+	out->average_roughness = roughness_sum / (float)((size_t)size * size);
+	out->average_metallic = metallic_sum / (float)((size_t)size * size);
+	out->emissive = emissive_sum / (float)((size_t)size * size);
+	out->relief_metres = ctx.def->relief_metres;
+
+	/* Everything the generation borrowed goes back to the arena; the maps belong to
+	 * the caller and stay above the first mark. */
+	rg_arena_mark_restore(arena, temporary);
+	return true;
+}
