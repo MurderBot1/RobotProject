@@ -63,22 +63,27 @@ void rg_planet_albedo(const rg_planet_def *def, const rg_planet_sample *sample, 
 	   exposure, because on gentle ground the same bands become contour lines and
 	   the hillside reads as a topographic map. */
 	{
-		float exposure = rg_clamp01(sample->rock);
-		float bands = rg_smoothstep_f(0.30f, 0.70f, sample->strata);
+		/* Bedding shows on a cliff, and only on a cliff. `strata` is a function of
+		   *height*, so any of it on a gentle slope draws contour lines across the
+		   hillside -- the difference between a rock face and a topographic model is
+		   entirely this gate. The bands are also warped by noise, because bedding
+		   planes in rock are not level planes, and a sine of pure height reads as
+		   a machined surface however faint it is. */
+		float exposure = rg_smoothstep_f(0.58f, 0.88f, rg_clamp01(sample->rock));
+		float warp = rg_noise2(x * 0.075f, z * 0.075f, def->seed ^ 0x3Bu) * 0.55f;
+		float bands = rg_smoothstep_f(0.32f, 0.68f, sample->strata + warp);
 
 		strata = rg_v3_lerp(def->palette.rock_deep, def->palette.rock_light, bands);
-		/* Two finer bands inside each terrace add the layered look without the
-		   regularity that reads as a contour map. */
-		bands = 0.5f + 0.5f * sinf(sample->strata * RG_TAU * 3.0f);
-		strata = rg_v3_scale(strata, 0.90f + 0.16f * bands);
-		ground = rg_v3_lerp(ground, strata, exposure * exposure * 0.75f);
+		bands = 0.5f + 0.5f * sinf((sample->strata + warp * 0.7f) * RG_TAU);
+		strata = rg_v3_scale(strata, 0.93f + 0.10f * bands);
+		ground = rg_v3_lerp(ground, strata, exposure * exposure);
 	}
 
 	/* Wet ground is darker and slightly more saturated; vegetation tints what is
 	   underfoot towards its own colour at close range. */
 	ground = rg_v3_scale(ground, 1.0f - 0.28f * rg_clamp01(sample->wetness));
 
-	if (sample->water_depth > 0.0f) {
+	if (sample->water_depth > 0.02f) {
 		float depth = rg_clamp01(sqrtf(sample->water_depth / 22.0f));
 		float shore = 1.0f - rg_smoothstep_f(0.0f, 1.1f, sample->water_depth);
 
@@ -529,6 +534,7 @@ static void render_span(const view_span *span, uint32_t y_begin, uint32_t y_end)
 					   twenty centimetres is a stripe pattern, not grain. */
 					float e = 0.05f;
 					float strength = 0.55f / (1.0f + hit_t * 0.045f);
+					strength *= rg_clamp01(sample.normal.y * 1.6f);
 					float w_coarse = 0.50f;
 					float w_mid = 0.50f * (16.0f / 47.0f);
 					float w_fine = 0.50f * (16.0f / 130.0f);
@@ -558,13 +564,13 @@ static void render_span(const view_span *span, uint32_t y_begin, uint32_t y_end)
 				/* A camera exposure, not a shader one: the sun is ~14 W/sr in the
 				   planet's own units and the scene has to land under the tonemap's
 				   shoulder instead of on it. */
-				colour = rg_v3_scale(albedo, 0.30f / RG_PI);
+				colour = rg_v3_scale(albedo, 0.80f / RG_PI);
 				/* Sky light is not a nicety: without enough of it the side of a
 				   hill facing away from the sun is black, which is what a vacuum
 				   looks like, not an atmosphere. */
 				colour = rg_v3_add(
 					rg_v3_scale(rg_v3_mul(colour, sky->sun_colour), diffuse * shadow),
-					rg_v3_mul(colour, rg_v3_scale(sky->zenith_colour, sky_light * 1.8f)));
+					rg_v3_mul(colour, rg_v3_scale(sky->zenith_colour, sky_light * 2.6f)));
 
 				/* Terrain occlusion: hollows and the feet of cliffs hold less sky. */
 				colour = rg_v3_scale(colour, 0.80f + 0.20f * up_facing);

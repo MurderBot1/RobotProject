@@ -106,6 +106,20 @@ rg_voice rg_mixer_play(rg_mixer *mixer, const rg_synth_patch *patch, rg_audio_bu
 void rg_mixer_stop(rg_mixer *mixer, rg_voice voice);
 /* Moves a live voice; velocity in world units per second drives its doppler. */
 void rg_mixer_move_voice(rg_mixer *mixer, rg_voice voice, rg_vec3 position, rg_vec3 velocity);
+/* Continuous control for a voice that is held rather than retriggered: a level
+   multiplier on the patch's own amplitude (1 = as authored, 0 = silent) and a pitch
+   ratio on top of the patch's frequency and the doppler. Both ramp over
+   RG_MIXER_CONTROL_RAMP_SECONDS, inside the block rather than at its edge, so a
+   steady engine note does not acquire a zipper. Values outside the documented range
+   are clamped, not rejected. */
+#define RG_MIXER_CONTROL_RAMP_SECONDS 0.02f
+#define RG_MIXER_LEVEL_MAX 4.0f
+#define RG_MIXER_PITCH_MIN 0.25f
+#define RG_MIXER_PITCH_MAX 4.0f
+void rg_mixer_set_voice_level(rg_mixer *mixer, rg_voice voice, float level);
+void rg_mixer_set_voice_pitch(rg_mixer *mixer, rg_voice voice, float ratio);
+/* Convenience for the two above; either one alone leaves the other untouched. */
+void rg_mixer_set_voice(rg_mixer *mixer, rg_voice voice, float level, float ratio);
 /* Stops one bus, or every voice when handed RG_BUS_MASTER. */
 void rg_mixer_stop_all(rg_mixer *mixer, rg_audio_bus bus);
 bool rg_mixer_voice_active(const rg_mixer *mixer, rg_voice voice);

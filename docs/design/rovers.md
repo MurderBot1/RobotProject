@@ -229,6 +229,18 @@ records them, so the whole sound is provable without a device. Nothing is sample
   compression rate, with hysteresis — one thump per landing rather than a clatter for
   as long as the suspension is loaded.
 
+`src/rover/rg_rover_audio_mixer.{h,c}` is the other half: one long-lived mixer voice
+per continuous sound, started at level 0 at bind, then moved every tick through
+`rg_mixer_set_voice`, which ramps level and pitch over 20 ms *inside* the block. That
+setter was added to the audio layer for this: without it a held note can only be
+retriggered, and a retrigger steps the waveform at a block edge, which on a sustained
+engine note is heard as a zipper. Impacts stay one-shot plays.
+
+The patches themselves are deliberately quiet — a detuned saw pair filtered dark for
+the motors, band-limited noise for the tyres, a narrow high squeal for the brake, a
+small triangle for the servo — because the level control does the mixing and the
+master limiter is for peaks, not for headroom that should never have been asked for.
+
 The rover's world position rides on every voice so the mixer supplies distance and
 doppler, and the view's listener (from the rover's own camera, cell §11.4) is what
 makes that mean anything.

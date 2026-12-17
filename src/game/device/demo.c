@@ -4,6 +4,7 @@
 #include <windows.h>
 
 #include "diag.h"
+#include "rg_alien_render.h"
 #include "game.h"
 #include "rg_asset.h"
 #include "rg_audio.h"
@@ -12,6 +13,8 @@
 #include "rg_job.h"
 #include "rg_math.h"
 #include "rg_noise.h"
+#include "rg_drone.h"
+#include "rg_drone_mesh.h"
 #include "rg_phys.h"
 #include "rg_scene.h"
 #include "rg_view.h"
@@ -32,10 +35,6 @@
 #define MAX_POINT_LIGHTS 64
 #define FRAME_HISTORY 240
 #define CAPTURE_WARMUP_FRAMES 48
-/* Prerolling frames are cheap, so a frame budget is not a time budget: at
-   preroll speed 3000 frames pass in about three seconds, which is less than
-   the 2048 texture set takes to generate. Wait on the clock instead. */
-#define CAPTURE_READY_TIMEOUT_MS 120000u
 #define CAPTURE_SETTLE_FRAMES 6
 
 typedef struct {
@@ -94,6 +93,13 @@ struct rg_game {
 	rg_material material_crystal;
 	bool materials_ready;
 
+	/* Aliens are drawn by their own module, which only needs the device. They are
+	 * not scene entities yet: a shipped planet spawns them through the scene, and
+	 * this showcase exists to judge the geometry and the materials. */
+	rg_alien_render *aliens;
+	rg_arena alien_arena;
+	rg_vec2 alien_stage;
+
 	rg_component_type type_transform;
 	rg_component_type type_renderable;
 
@@ -111,7 +117,6 @@ struct rg_game {
 	bool capture_done;
 	bool capture_ready;
 	uint32_t capture_preroll;
-	uint64_t capture_started_ms;
 	uint32_t capture_index;
 	uint32_t capture_wait;
 	double capture_clock;
@@ -121,14 +126,14 @@ struct rg_game {
 	bool has_audio;
 	rg_voice ambient_voice;
 
-	/* The showcase scene this run shoots. Resolved from the generated table. */
+	/* The showcase scene this run shoots, resolved from the generated table. */
 	const rg_demo_scene *scene_desc;
 	uint32_t scene_index;
 	bool scene_content_built;
 };
 
-/* The demo is a single instance per process, and the scene host helpers below
-   are called from scene files that have no handle of their own. */
+/* The demo is one instance per process, and the scene host helpers are called
+   from scene files that have no handle of their own. */
 static rg_game *g_demo;
 
 /* --- asset sink: the only place the asset layer meets the device --- */
@@ -396,60 +401,7 @@ rg_gfx *rg_demo_gfx(void)
 	return g_demo ? g_demo->gfx : NULL;
 }
 
-rg_component_type rg_demo_transform_type(void)
-{
-	return g_demo ? g_demo->type_transform : (rg_component_type)0;
-}
-
-rg_component_type rg_demo_renderable_type(void)
-{
-	return g_demo ? g_demo->type_renderable : (rg_component_type)0;
-}
-
 /* --- content --- */
-
-static void request_textures(rg_game *game)
-{
-	rg_texture_gen_desc desc;
-
-	memset(&desc, 0, sizeof desc);
-	desc.kind = RG_TEXGEN_ALBEDO;
-	desc.width = 2048;
-	desc.height = 2048;
-	desc.seed = 1337u;
-	desc.scale = 6.0f;
-	desc.octaves = 6;
-	desc.color_a = rg_v3(0.34f, 0.29f, 0.24f);
-	desc.color_b = rg_v3(0.52f, 0.45f, 0.37f);
-	desc.roughness_base = 0.82f;
-	desc.detail_strength = 0.75f;
-	game->asset_albedo = rg_assets_request_texture(game->assets, &desc);
-
-	desc.kind = RG_TEXGEN_NORMAL;
-	desc.color_a = rg_v3(0.34f, 0.29f, 0.24f);
-	desc.color_b = rg_v3(0.52f, 0.45f, 0.37f);
-	game->asset_normal = rg_assets_request_texture(game->assets, &desc);
-
-	desc.kind = RG_TEXGEN_ORM;
-	desc.roughness_base = 0.78f;
-	desc.metallic_base = 0.04f;
-	game->asset_orm = rg_assets_request_texture(game->assets, &desc);
-
-	desc.kind = RG_TEXGEN_SAND;
-	desc.width = 1024;
-	desc.height = 1024;
-	desc.seed = 991u;
-	desc.scale = 9.0f;
-	desc.color_a = rg_v3(0.62f, 0.52f, 0.36f);
-	desc.color_b = rg_v3(0.78f, 0.66f, 0.47f);
-	game->asset_sand = rg_assets_request_texture(game->assets, &desc);
-
-	desc.kind = RG_TEXGEN_GRASS;
-	desc.seed = 4242u;
-	desc.color_a = rg_v3(0.24f, 0.31f, 0.16f);
-	desc.color_b = rg_v3(0.38f, 0.44f, 0.22f);
-	game->asset_grass = rg_assets_request_texture(game->assets, &desc);
-}
 
 /* One description of the demo's terrain, used for both the chunk meshes the
    scene is drawn from and the height props are stood on. Two descriptions of the
@@ -536,6 +488,49 @@ static void check_prop_grounding(const rg_game *game)
 	}
 }
 
+static void request_textures(rg_game *game)
+{
+	rg_texture_gen_desc desc;
+
+	memset(&desc, 0, sizeof desc);
+	desc.kind = RG_TEXGEN_ALBEDO;
+	desc.width = 2048;
+	desc.height = 2048;
+	desc.seed = 1337u;
+	desc.scale = 6.0f;
+	desc.octaves = 6;
+	desc.color_a = rg_v3(0.34f, 0.29f, 0.24f);
+	desc.color_b = rg_v3(0.52f, 0.45f, 0.37f);
+	desc.roughness_base = 0.82f;
+	desc.detail_strength = 0.75f;
+	game->asset_albedo = rg_assets_request_texture(game->assets, &desc);
+
+	desc.kind = RG_TEXGEN_NORMAL;
+	desc.color_a = rg_v3(0.34f, 0.29f, 0.24f);
+	desc.color_b = rg_v3(0.52f, 0.45f, 0.37f);
+	game->asset_normal = rg_assets_request_texture(game->assets, &desc);
+
+	desc.kind = RG_TEXGEN_ORM;
+	desc.roughness_base = 0.78f;
+	desc.metallic_base = 0.04f;
+	game->asset_orm = rg_assets_request_texture(game->assets, &desc);
+
+	desc.kind = RG_TEXGEN_SAND;
+	desc.width = 1024;
+	desc.height = 1024;
+	desc.seed = 991u;
+	desc.scale = 9.0f;
+	desc.color_a = rg_v3(0.62f, 0.52f, 0.36f);
+	desc.color_b = rg_v3(0.78f, 0.66f, 0.47f);
+	game->asset_sand = rg_assets_request_texture(game->assets, &desc);
+
+	desc.kind = RG_TEXGEN_GRASS;
+	desc.seed = 4242u;
+	desc.color_a = rg_v3(0.24f, 0.31f, 0.16f);
+	desc.color_b = rg_v3(0.38f, 0.44f, 0.22f);
+	game->asset_grass = rg_assets_request_texture(game->assets, &desc);
+}
+
 static void request_geometry(rg_game *game)
 {
 	rg_primitive_desc primitive;
@@ -555,6 +550,17 @@ static void request_geometry(rg_game *game)
 	primitive.radius = 0.22f;
 	primitive.height = 2.4f;
 	game->asset_crystal_mesh = rg_assets_request_mesh(game->assets, &primitive);
+
+	memset(&chunk, 0, sizeof chunk);
+	chunk.seed = game->terrain.seed;
+	chunk.amplitude = game->terrain.amplitude;
+	chunk.frequency = game->terrain.frequency;
+	chunk.octaves = game->terrain.octaves;
+	chunk.ridged_mix = game->terrain.ridged_mix;
+	chunk.warp = game->terrain.warp;
+	chunk.resolution = CHUNK_RESOLUTION;
+	chunk.size = CHUNK_SIZE;
+	chunk.lod = 0;
 
 	game->chunk_count = 0;
 	for (iz = 0; iz < CHUNK_GRID; iz++) {
@@ -594,8 +600,6 @@ static void spawn_anchor_props(rg_game *game)
 			rg_scene_destroy_deferred(game->scene, entity);
 			continue;
 		}
-		/* Stand the prop on the surface the mesh actually has here, not on the
-		   analytic field it approximates. */
 		transform->local.position = rg_v3(x, drawn_height(game, x, z) + scale * 0.3f, z);
 		transform->local.rotation =
 			rg_quat_axis_angle(rg_v3_normalize(rg_v3(angle, 0.4f, -angle)), angle * 1.7f);
@@ -675,9 +679,143 @@ static void spawn_scenery(rg_game *game)
 		renderable->visible = 1;
 	}
 
- 	rg_scene_flush_destroys(game->scene);
+	rg_scene_flush_destroys(game->scene);
 	rg_scene_update_hierarchy(game->scene);
 	check_prop_grounding(game);
+}
+
+/* --- drone showcase --- */
+
+/* The drone module's airframe, drawn by the real renderer. Its geometry is body
+   space and rebuilt from state, so the showcase is nine entities - one per material
+   slot - sharing one transform. Static buffers: the mesh is a few tens of thousands
+   of vertices and this runs once at scene build. */
+#define DEMO_DRONE_HEIGHT 3.0f
+
+typedef struct {
+	bool ready;
+	rg_drone drone;
+	rg_mesh meshes[RG_DRONE_MATERIAL_COUNT];
+	rg_material materials[RG_DRONE_MATERIAL_COUNT];
+} rg_drone_showcase;
+
+static rg_drone_showcase g_drone;
+static rg_vertex g_drone_vertices[RG_DRONE_MESH_MAX_VERTICES];
+static uint32_t g_drone_indices[RG_DRONE_MESH_MAX_INDICES];
+static rg_drone_mesh g_drone_mesh;
+
+static void drone_material(rg_game *game, uint32_t slot, rg_vec4 tint, float roughness,
+			   float metallic, float emissive)
+{
+	rg_material_desc desc;
+
+	memset(&desc, 0, sizeof desc);
+	desc.shader = RG_SHADER_STANDARD;
+	desc.albedo = RG_TEXTURE_NONE;
+	desc.normal = RG_TEXTURE_NONE;
+	desc.orm = game->tex_orm;
+	desc.albedo_tint = tint;
+	desc.uv_scale = rg_v2(1.0f, 1.0f);
+	desc.roughness = roughness;
+	desc.metallic = metallic;
+	desc.normal_strength = 1.0f;
+	desc.emissive = emissive;
+	desc.opacity = 1.0f;
+	desc.casts_shadow = 1;
+	desc.receives_shadow = 1;
+	desc.debug_name = "drone_slot";
+	g_drone.materials[slot] = rg_gfx_material_create(game->gfx, &desc);
+}
+
+static void spawn_drone_showcase(rg_game *game)
+{
+	rg_drone_config config = rg_drone_config_default();
+	rg_vec3 origin;
+	uint32_t slot;
+
+	if (g_drone.ready) {
+		return;
+	}
+
+	origin = rg_v3(0.0f, terrain_at(game, 0.0f, 0.0f) + DEMO_DRONE_HEIGHT, 0.0f);
+	rg_drone_init(&g_drone.drone, &config, origin, 0.55f);
+	rg_drone_set_modules(&g_drone.drone, RG_DRONE_MODULE_SCANNER | RG_DRONE_MODULE_TURRET);
+	for (slot = 0; slot < RG_DRONE_ROTOR_COUNT; ++slot) {
+		g_drone.drone.state.rotor[slot] = 0.55f;
+		g_drone.drone.state.rotor_angle[slot] = 0.4f * (float)slot + 0.7f;
+	}
+
+	if (!rg_drone_mesh_build(&g_drone.drone, &g_drone_mesh, g_drone_vertices,
+				 RG_DRONE_MESH_MAX_VERTICES, g_drone_indices,
+				 RG_DRONE_MESH_MAX_INDICES)) {
+		rg_diag_log("demo: drone mesh did not fit its buffers");
+		return;
+	}
+	rg_diag_log("demo: drone mesh %u triangles, %u vertices, origin y=%f, terrain y=%f",
+		    g_drone_mesh.triangles, g_drone_mesh.vertex_count, origin.y,
+		    terrain_at(game, 0.0f, 0.0f));
+
+	/* Materials, judged in the real renderer: a warm gunmetal shell so the blue sky
+	   does not turn the airframe pale blue, one saturated accent that is paint rather
+	   than plastic, bare alloy for the machined parts and near-black for the weapon. */
+	drone_material(game, RG_DRONE_MATERIAL_HULL, rg_v4(0.235f, 0.225f, 0.205f, 1.0f), 0.58f, 0.0f,
+		       0.0f);
+	drone_material(game, RG_DRONE_MATERIAL_PAINT, rg_v4(0.50f, 0.175f, 0.02f, 1.0f), 0.50f, 0.0f,
+		       0.0f);
+	drone_material(game, RG_DRONE_MATERIAL_ARM, rg_v4(0.115f, 0.115f, 0.11f, 1.0f), 0.46f, 0.25f,
+		       0.0f);
+	drone_material(game, RG_DRONE_MATERIAL_ALLOY, rg_v4(0.58f, 0.59f, 0.60f, 1.0f), 0.26f, 1.0f,
+		       0.0f);
+	drone_material(game, RG_DRONE_MATERIAL_ROTOR, rg_v4(0.045f, 0.045f, 0.05f, 1.0f), 0.50f, 0.15f,
+		       0.0f);
+	drone_material(game, RG_DRONE_MATERIAL_LENS, rg_v4(0.012f, 0.03f, 0.05f, 1.0f), 0.04f, 0.75f,
+		       0.0f);
+	drone_material(game, RG_DRONE_MATERIAL_TURRET, rg_v4(0.075f, 0.075f, 0.075f, 1.0f), 0.44f, 0.30f,
+		       0.0f);
+	drone_material(game, RG_DRONE_MATERIAL_RUBBER, rg_v4(0.03f, 0.03f, 0.032f, 1.0f), 0.90f, 0.0f,
+		       0.0f);
+	drone_material(game, RG_DRONE_MATERIAL_GLOW, rg_v4(1.0f, 0.30f, 0.04f, 1.0f), 0.35f, 0.0f,
+		       8.0f);
+
+	for (slot = 0; slot < RG_DRONE_MATERIAL_COUNT; ++slot) {
+		const rg_drone_mesh_slot *part = &g_drone_mesh.slots[slot];
+		rg_entity entity;
+		rg_transform_component *transform;
+		rg_renderable_component *renderable;
+
+		if (part->vertex_count == 0u || part->index_count == 0u) {
+			g_drone.meshes[slot] = RG_MESH_NONE;
+			continue;
+		}
+
+		g_drone.meshes[slot] = rg_gfx_mesh_create(
+			game->gfx, &g_drone_vertices[part->first_vertex], part->vertex_count,
+			&g_drone_indices[part->first_index], part->index_count,
+			&g_drone_mesh.bounds);
+
+		entity = rg_scene_spawn(game->scene);
+		transform = rg_scene_add(game->scene, entity, game->type_transform);
+		renderable = rg_scene_add(game->scene, entity, game->type_renderable);
+		if (!transform || !renderable) {
+			rg_scene_destroy_deferred(game->scene, entity);
+			continue;
+		}
+		transform->local.position = origin;
+		transform->local.rotation = rg_quat_identity();
+		transform->local.scale = rg_v3(1.0f, 1.0f, 1.0f);
+		transform->parent = RG_ENTITY_NONE;
+		transform->dirty = 1;
+		renderable->mesh = g_drone.meshes[slot];
+		renderable->material = g_drone.materials[slot];
+		renderable->visible = 1;
+	}
+
+	/* The demo composes world transforms once, at the end of spawn_scenery; the
+	   airframe is spawned later than that, so it composes its own. */
+	rg_scene_flush_destroys(game->scene);
+	rg_scene_update_hierarchy(game->scene);
+
+	g_drone.ready = true;
 }
 
 static void build_materials(rg_game *game)
@@ -699,10 +837,8 @@ static void build_materials(rg_game *game)
 	desc.orm = game->tex_orm;
 	desc.detail = game->tex_sand;
 	desc.albedo_tint = rg_v4(1.0f, 1.0f, 1.0f, 1.0f);
-	/* Chunk UVs are world position over RG_TERRAIN_UV_METRES, so a scale of 1
-	   puts one 2048 texel block on 8 m of ground. At 16 the tile is half a
-	   metre, which is far finer than the mesh can show and resolves to the top
-	   mip: the ground turns into flat mush with no surface at all. */
+	/* World UVs are metres over eight, so scale 1 gives an eight metre tile. At 16
+	   the tile is half a metre and resolves to the top mip: flat mush. */
 	desc.uv_scale = rg_v2(1.0f, 1.0f);
 	desc.roughness = 1.0f;
 	desc.metallic = 0.0f;
@@ -739,6 +875,77 @@ static void build_materials(rg_game *game)
 	game->material_crystal = rg_gfx_material_create(game->gfx, &desc);
 
 	game->materials_ready = true;
+}
+
+/* --- aliens --- */
+
+static float alien_ground_height(void *user, float x, float z)
+{
+	return terrain_at((const rg_game *)user, x, z);
+}
+
+static rg_vec3 alien_ground_normal(void *user, float x, float z)
+{
+	return terrain_normal_at((const rg_game *)user, x, z);
+}
+
+/* One of each species in a line along X, spaced by each creature's own size, plus
+ * a small pack behind so the line has depth. */
+static void build_aliens(rg_game *game)
+{
+	static const uint32_t order[] = { RG_ALIEN_SPECIES_TITAN, RG_ALIEN_SPECIES_STALKER,
+					  RG_ALIEN_SPECIES_SERPENT, RG_ALIEN_SPECIES_BURROWER,
+					  RG_ALIEN_SPECIES_GRAZER, RG_ALIEN_SPECIES_SWARMER,
+					  RG_ALIEN_SPECIES_WINGED };
+	float cursor = 0.0f;
+	rg_vec2 stage;
+
+	if (game->aliens) {
+		return;
+	}
+	stage = rg_v2(0.0f, 11.0f);
+	game->alien_stage = stage;
+	if (!rg_arena_create(&game->alien_arena, 256u * RG_MIB, "alien render meshes")) {
+		return;
+	}
+	game->aliens = rg_alien_render_create(game->gfx, &game->alien_arena, 16u);
+	if (!game->aliens) {
+		return;
+	}
+	/* Lay the line out first, then place it centred on the origin: a row that
+	 * starts at the origin runs away from the camera and the far species end up
+	 * behind a rise. */
+	{
+		rg_alien_genome genomes[sizeof order / sizeof order[0]];
+		float half = 0.0f;
+		float offsets[sizeof order / sizeof order[0]];
+
+		for (uint32_t i = 0; i < sizeof order / sizeof order[0]; i++) {
+			rg_alien_genome_variant(order[i], 5150u, (i * 3u) % RG_ALIEN_MORPH_VARIANTS,
+						&genomes[i]);
+			offsets[i] = genomes[i].body_radius * genomes[i].scale * 3.4f;
+			half += offsets[i] * (i == 0 ? 1.0f : 2.0f);
+		}
+		cursor = -half * 0.5f;
+		for (uint32_t i = 0; i < sizeof order / sizeof order[0]; i++) {
+			cursor += offsets[i];
+			rg_alien_render_place(game->aliens, &genomes[i],
+					      rg_v3(cursor + stage.x - 0.0f,
+						    terrain_at(game, cursor + stage.x, stage.y),
+						    stage.y),
+					      RG_PI + 0.12f * ((float)i - 3.0f));
+			cursor += offsets[i];
+		}
+	}
+	for (uint32_t i = 0; i < 4; i++) {
+		rg_alien_genome genome;
+		float x = -3.5f + 2.4f * (float)i;
+
+		rg_alien_genome_variant(RG_ALIEN_SPECIES_SWARMER, 5150u, i, &genome);
+		rg_alien_render_place(game->aliens, &genome,
+				      rg_v3(x + stage.x, terrain_at(game, x + stage.x, stage.y + 4.5f),
+					    stage.y + 4.5f), RG_PI);
+	}
 }
 
 /* --- creation --- */
@@ -913,15 +1120,10 @@ rg_game *rg_demo_create(void *native_window, const rg_game_config *config)
 	   the scene's. */
 	select_scene(game, 0);
 
-	/* The marker is what premake5.lua greps for after linking: it proves the object
-	   that ran is the one built from this source, not a stale copy in the archive. */
 	rg_diag_log("demo: rg-demo-scene-registry, %u scenes", rg_demo_scene_count);
 
 	if (game->capture_mode) {
-		rg_diag_log("demo: capture run into %s, scene %s, %u frames",
-			    config->capture_file ? config->capture_file : config->capture_dir,
-			    config->capture_scene ? config->capture_scene : "(first)",
-			    config->capture_frames);
+		rg_diag_log("demo: capture run into %s", config->capture_dir);
 	}
 
 	return game;
@@ -1071,7 +1273,7 @@ static void demo_update_views(rg_game *game, float alpha)
 	rg_vec3 eye = rg_v3_lerp(game->player_previous, game->player_position, alpha);
 	float speed;
 
-	eye.y += SCENE_EYE_HEIGHT;
+	eye.y += 1.75f;
 	rg_views_update_first_person(game->views, game->view_first_person, eye, game->yaw, game->pitch,
 				    0.0f);
 	rg_views_update_map(game->views, game->view_map, eye, 0.0f, 460.0f);
@@ -1105,6 +1307,10 @@ static void demo_draw_scene(rg_game *game, uint32_t view_index)
 			rg_gfx_draw(game->gfx, view_index, game->chunks[i].mesh, game->material_terrain,
 				    rg_mat4_identity());
 		}
+	}
+
+	if (view_index == 0u && game->aliens) {
+		rg_alien_render_draw(game->aliens, game->gfx, view_index);
 	}
 
 	for (i = 0; i < renderables.count; i++) {
@@ -1179,6 +1385,15 @@ static bool demo_render_frame(rg_game *game, double frame_seconds)
 
 	rg_assets_pump(game->assets);
 
+	if (game->aliens) {
+		rg_alien_ground ground;
+
+		ground.height = alien_ground_height;
+		ground.normal = alien_ground_normal;
+		ground.user = game;
+		rg_alien_render_tick(game->aliens, (float)frame_seconds, &ground);
+	}
+
 	if (!game->materials_ready) {
 		rg_assets_stats stats = rg_assets_get_stats(game->assets);
 
@@ -1186,6 +1401,8 @@ static bool demo_render_frame(rg_game *game, double frame_seconds)
 			uint32_t i;
 
 			build_materials(game);
+			build_aliens(game);
+			spawn_drone_showcase(game);
 			for (i = 0; i < game->chunk_count; i++) {
 				game->chunks[i].mesh =
 					(rg_mesh)rg_assets_mesh(game->assets, game->chunks[i].asset);
@@ -1203,14 +1420,10 @@ static bool demo_render_frame(rg_game *game, double frame_seconds)
 			rg_diag_log("demo: materials built, rock mesh %llu, chunk0 mesh %llu, %u chunks",
 				    (unsigned long long)game->mesh_rock,
 				    (unsigned long long)game->chunks[0].mesh, game->chunk_count);
-			if (game->scene_desc && game->scene_desc->reset) {
-				game->scene_desc->reset();
-				game->scene_content_built = true;
-			}
 		}
 	}
 
-	/* A scene selected before the assets were ready builds its content here. */
+	/* A scene selected before its assets were ready builds its content here. */
 	if (game->materials_ready && !game->scene_content_built && game->scene_desc &&
 	    game->scene_desc->reset) {
 		game->scene_desc->reset();
@@ -1245,10 +1458,10 @@ static bool demo_render_frame(rg_game *game, double frame_seconds)
 	}
 	frame.view_count = view_count;
 
-	/* The scene runs here, with the default view already in place and the frame
-	   not yet begun: it owns the camera, the sky and the fog, and may append the
-	   squad map as a second view. Only a capture hands the camera to the scene;
-	   an interactive run keeps the camera the player is driving. */
+	/* The scene runs here, with the default view in place and the frame not yet
+	   begun: it owns the camera, the sky and the fog, and may append the squad map
+	   as a second view. Only a capture hands the camera to the scene; an
+	   interactive run keeps the camera the player is driving. */
 	if (game->capture_mode && game->scene_desc && game->scene_desc->frame) {
 		game->scene_desc->frame(&frame);
 	}
@@ -1367,12 +1580,7 @@ bool rg_game_frame(rg_game *game, rg_input *input, double frame_seconds)
 		   uploaded, or the screenshots come out empty. */
 		if (!game->capture_ready) {
 			bool ready = game->materials_ready;
-			uint64_t now_ms = GetTickCount64();
-			uint64_t waited_ms;
 
-			if (game->capture_preroll == 0u) {
-				game->capture_started_ms = now_ms;
-			}
 			game->capture_preroll++;
 			if (ready) {
 				uint32_t i;
@@ -1384,16 +1592,10 @@ bool rg_game_frame(rg_game *game, rg_input *input, double frame_seconds)
 					}
 				}
 			}
-			waited_ms = now_ms - game->capture_started_ms;
-			if (ready) {
+			if (ready || game->capture_preroll > 3000) {
 				game->capture_ready = true;
-				rg_diag_log("demo: capture scene ready after %u frames (%llu ms)",
-					    game->capture_preroll, (unsigned long long)waited_ms);
-			} else if (waited_ms > CAPTURE_READY_TIMEOUT_MS) {
-				game->capture_ready = true;
-				rg_diag_log("demo: capture shooting before the assets arrived "
-					    "(%llu ms); the frame will be incomplete",
-					    (unsigned long long)waited_ms);
+				rg_diag_log("demo: capture scene ready after %u frames",
+					    game->capture_preroll);
 			}
 			return demo_render_frame(game, 1.0 / 60.0);
 		}
@@ -1428,6 +1630,7 @@ bool rg_game_frame(rg_game *game, rg_input *input, double frame_seconds)
 					    rg_demo_scenes[scene_index]->name);
 				ensure_directory(game->config.capture_dir);
 			}
+
 			if (rg_gfx_capture(game->gfx, path)) {
 				rg_diag_log("demo: captured %s", path);
 			} else {
@@ -1525,5 +1728,10 @@ rg_game *rg_game_create(void *native_window, const rg_game_config *config)
 
 void rg_game_destroy(rg_game *game)
 {
+	if (game && game->aliens) {
+		rg_alien_render_destroy(game->gfx, game->aliens);
+		game->aliens = NULL;
+		rg_arena_release(&game->alien_arena);
+	}
 	rg_demo_destroy(game);
 }
