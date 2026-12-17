@@ -55,6 +55,10 @@ make -j"$(nproc)" config=debug_x64
 `premake5` must be re-run after changing `premake5.lua` or the version; the
 generated files are git-ignored.
 
+The generated makefiles and the test registry both come from the tree, so
+`premake5 gmake2` is the first command after pulling a branch that adds or moves
+a file — `make` alone will not see it.
+
 ### Sources are discovered, not listed
 
 `premake5.lua` globs the tree and classifies every `.c` file by rule, so adding a
