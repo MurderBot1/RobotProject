@@ -1,0 +1,144 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      ref_sha:
+        description: Commit to build (defaults to the dispatched ref)
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+# Never run two releases at once, or two builds could claim the same version.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish the Windows executable
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref_sha || github.sha }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Work out the next version
+        id: version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          latest="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name 2>/dev/null || true)"
+          if [ -z "$latest" ]; then
+            latest="$(git tag --list 'v*' --sort=-v:refname | head -n 1)"
+          fi
+          if [ -z "$latest" ]; then
+            major=0
+            minor=1
+            patch=0
+          else
+            base="${latest#v}"
+            major="$(printf '%s' "$base" | cut -d. -f1)"
+            minor="$(printf '%s' "$base" | cut -d. -f2)"
+            patch="$(printf '%s' "$base" | cut -d. -f3)"
+            patch=$((patch + 1))
+          fi
+          if [ -n "$latest" ] &&
+             [ "$(printf '%s\n%s\n' "${latest#v}" "${major}.${minor}.${patch}" | sort -V | tail -n 1)" != "${major}.${minor}.${patch}" ]; then
+            echo "computed version ${major}.${minor}.${patch} is not newer than ${latest}" >&2
+            exit 1
+          fi
+          echo "version=${major}.${minor}.${patch}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${major}.${minor}.${patch}" >> "$GITHUB_OUTPUT"
+          echo "previous=${latest:-none}" >> "$GITHUB_OUTPUT"
+          echo "releasing ${major}.${minor}.${patch} (previous ${latest:-none})"
+
+      - uses: ./.github/actions/setup-premake
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          # MINGW64 is deprecated upstream, so CI uses the UCRT64 toolchain. Both
+          # target Windows x64 with MinGW GCC and produce a static executable.
+          msystem: UCRT64
+          update: false
+
+      # mirror.msys2.org, the default in the extracted mirrorlists, does not
+      # resolve from GitHub's runners; repo.msys2.org serves the same packages.
+      - name: Install the UCRT64 toolchain
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          sed -i 's|https://mirror.msys2.org|https://repo.msys2.org|g' /etc/pacman.d/mirrorlist.*
+          pacman -Sy --noconfirm
+          pacman -S --noconfirm --needed             mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-binutils make
+          gcc --version | head -n 1
+
+      - name: Generate makefiles
+        shell: msys2 {0}
+        env:
+          ROBOTGAME_VERSION: ${{ steps.version.outputs.version }}
+        run: ./_tools/premake5.exe gmake2
+
+      - name: Build Release
+        shell: msys2 {0}
+        run: make -j"$(nproc)" config=release_x64
+
+      - name: Test
+        shell: msys2 {0}
+        run: timeout 300 ./bin/Release/rgtests.exe
+
+      - name: Check the version is baked into the executable
+        shell: msys2 {0}
+        env:
+          ROBOTGAME_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          grep -a -q "$ROBOTGAME_VERSION" bin/Release/RobotGame.exe
+          echo "baked version: $ROBOTGAME_VERSION"
+
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          PREVIOUS: ${{ steps.version.outputs.previous }}
+          TARGET: ${{ inputs.ref_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          notes="$(mktemp)"
+          {
+            echo "Windows x64 build of RobotGame ${VERSION}, built with MinGW GCC."
+            echo
+            echo "- Asset: \`RobotGame.exe\` (standalone, statically linked)"
+            echo "- Version baked into the binary: ${VERSION}"
+            echo "- Previous release: ${PREVIOUS}"
+            echo
+            echo "Installed copies update themselves from this release on their next launch."
+          } > "$notes"
+          gh release create "$TAG" bin/Release/RobotGame.exe \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$TARGET" \
+            --title "RobotGame ${VERSION}" \
+            --notes-file "$notes" \
+            --latest
+
+      - name: Summarise the asset
+        shell: bash
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ls -l bin/Release/RobotGame.exe
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,assets \
+            --template '{{.url}}{{"\n"}}{{range .assets}}{{.name}} {{.size}} bytes{{"\n"}}{{end}}'

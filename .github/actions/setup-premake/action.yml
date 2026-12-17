@@ -1,0 +1,32 @@
+name: setup-premake
+description: Install the pinned premake5 release into _tools/premake5.exe
+
+inputs:
+  version:
+    description: premake5 version to install
+    required: false
+    default: 5.0.0-beta8
+  sha256:
+    description: SHA-256 of the release zip
+    required: false
+    default: e64ce2ed8778e0098f63674cca61fe33941b5f0c8d9a4afd651152bdea3758ab
+
+runs:
+  using: composite
+  steps:
+    - name: Download premake5 ${{ inputs.version }}
+      shell: pwsh
+      env:
+        PREMAKE_VERSION: ${{ inputs.version }}
+        PREMAKE_SHA256: ${{ inputs.sha256 }}
+      run: |
+        $url = "https://github.com/premake/premake-core/releases/download/v$env:PREMAKE_VERSION/premake-$env:PREMAKE_VERSION-windows.zip"
+        $zip = Join-Path $env:RUNNER_TEMP "premake-$env:PREMAKE_VERSION.zip"
+        Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+        $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+        if ($actual -ne $env:PREMAKE_SHA256) {
+          throw "premake5 checksum mismatch: expected $env:PREMAKE_SHA256, got $actual"
+        }
+        New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\_tools" | Out-Null
+        Expand-Archive -Path $zip -DestinationPath "$env:GITHUB_WORKSPACE\_tools" -Force
+        & "$env:GITHUB_WORKSPACE\_tools\premake5.exe" --version
