@@ -1329,8 +1329,13 @@ static void demo_draw_scene(rg_game *game, uint32_t view_index)
 	if (!scene_owns_ground) {
 		for (i = 0; i < game->chunk_count; i++) {
 			if (game->chunks[i].mesh != RG_MESH_NONE) {
+				/* A chunk mesh is built in its own space, centred on its own
+				   origin, so it has to be placed: drawing it at identity stacks
+				   all 25 chunks on the world origin. */
 				rg_gfx_draw(game->gfx, view_index, game->chunks[i].mesh,
-					    game->material_terrain, rg_mat4_identity());
+					    game->material_terrain,
+					    rg_mat4_translate(rg_v3(game->chunks[i].origin_x, 0.0f,
+								    game->chunks[i].origin_z)));
 			}
 		}
 	}
