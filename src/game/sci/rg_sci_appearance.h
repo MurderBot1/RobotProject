@@ -146,11 +146,17 @@ typedef struct {
 	float hand_length, hand_width, palm_thickness;
 	float foot_length, foot_width;
 	rg_sci_body_level torso[RG_SCI_BODY_LEVELS];
+	/* Rest-pose arm angle off vertical, radians. The A-pose itself is personal:
+	 * a heavy build stands with the arms further off the body than a narrow one. */
+	float arm_splay;
 
 	/* Soft tissue, 0..1. Fat and muscle move different parts of the silhouette:
-	 * fat rounds the waist and cheeks, muscle squares the shoulders and thighs. */
+	 * fat rounds the waist and cheeks, muscle squares the shoulders and thighs.
+	 * `belly` is where that fat sits - a deep front versus a broad waist - so two
+	 * heavy people are two different shapes. */
 	float fat;
 	float muscle;
+	float belly;
 
 	/* Colours, linear-space RGB in [0, 1]. */
 	rg_vec3 skin;

@@ -448,3 +448,201 @@ RG_TEST(test_sci_head_reads_as_a_face)
 		RG_CHECK(left_eye.y > look.leg_length * 0.30f);
 	}
 }
+
+RG_TEST(test_sci_silhouette_spans_the_population)
+{
+	/* Eight people in a line have to read as eight people before a single face is
+	 * legible, and the silhouette is what does it. Each structural range below is
+	 * measured per metre of height so a tall person is not counted as a broad one:
+	 * the assertion is that the range is reached across the population, not merely
+	 * permitted by the decoder. */
+	float min_height = 100.0f;
+	float max_height = 0.0f;
+	float min_shoulder = 100.0f;
+	float max_shoulder = 0.0f;
+	float min_head = 100.0f;
+	float max_head = 0.0f;
+	float min_neck = 100.0f;
+	float max_neck = 0.0f;
+	float min_limb = 100.0f;
+	float max_limb = 0.0f;
+	float min_stoop = 100.0f;
+	float max_stoop = 0.0f;
+	float min_belly = 100.0f;
+	float max_belly = 0.0f;
+	float min_depth = 100.0f;
+	float max_depth = 0.0f;
+	uint32_t seed;
+
+	for (seed = 0; seed < 4000u; seed++) {
+		rg_sci_genome genome;
+		rg_sci_appearance look;
+		float shoulder;
+		float head;
+		float neck;
+		float limb;
+		float depth;
+
+		rg_sci_genome_derive(&genome, 0xB0D1u + seed, seed % RG_SCI_MAX_ROSTER);
+		rg_sci_appearance_build(&look, &genome);
+
+		/* The headline claim, and it is an exact one: every genome lands inside
+		   the adult envelope the brief asks for. */
+		RG_CHECK(look.height >= 1.55f && look.height <= 1.95f);
+
+		shoulder = look.shoulder_width / look.height;
+		head = look.head_height / look.height;
+		neck = look.neck_length / look.height;
+		limb = look.upperarm_radius / look.height;
+		depth = look.chest_depth / look.shoulder_width;
+
+		min_height = rg_min_f(min_height, look.height);
+		max_height = rg_max_f(max_height, look.height);
+		min_shoulder = rg_min_f(min_shoulder, shoulder);
+		max_shoulder = rg_max_f(max_shoulder, shoulder);
+		min_head = rg_min_f(min_head, head);
+		max_head = rg_max_f(max_head, head);
+		min_neck = rg_min_f(min_neck, neck);
+		max_neck = rg_max_f(max_neck, neck);
+		min_limb = rg_min_f(min_limb, limb);
+		max_limb = rg_max_f(max_limb, limb);
+		min_stoop = rg_min_f(min_stoop, look.stoop);
+		max_stoop = rg_max_f(max_stoop, look.stoop);
+		min_belly = rg_min_f(min_belly, look.belly);
+		max_belly = rg_max_f(max_belly, look.belly);
+		min_depth = rg_min_f(min_depth, depth);
+		max_depth = rg_max_f(max_depth, depth);
+	}
+
+	/* Height spans the range, not a band around a mean: the measured spread has to
+	   reach both ends of the envelope. */
+	RG_CHECK(min_height < 1.57f);
+	RG_CHECK(max_height > 1.93f);
+	RG_CHECK(max_height / min_height > 1.20f);
+
+	/* Shoulders: six centimetres of acromion breadth per metre of height between
+	   the narrowest and the broadest, which is what separates a slight frame from
+	   a heavy one at silhouette distance. */
+	RG_CHECK(max_shoulder - min_shoulder > 0.060f);
+
+	/* Head size varies independently of body height by more than two centimetres
+	   per metre, so a short person can carry a big head and a tall one a small. */
+	RG_CHECK(max_head - min_head > 0.020f);
+
+	/* Neck length, limb thickness, chest depth, stoop and where the fat sits. */
+	RG_CHECK(max_neck - min_neck > 0.020f);
+	RG_CHECK(max_limb / min_limb > 1.40f);
+	RG_CHECK(max_depth - min_depth > 0.18f);
+	RG_CHECK(max_stoop - min_stoop > 0.60f);
+	RG_CHECK(max_belly - min_belly > 0.60f);
+}
+
+RG_TEST(test_sci_appearance_is_pure)
+{
+	/* Decoding is a function of one genome and nothing else: the same genome
+	 * decoded twice, and decoded again after a different person has been through
+	 * the same code, has to come out byte for byte identical. That is what forbids
+	 * a table or accumulator that a second person could overwrite. */
+	rg_sci_genome genome;
+	rg_sci_genome other;
+	rg_sci_appearance first;
+	rg_sci_appearance second;
+	rg_sci_appearance third;
+	uint32_t slot;
+
+	for (slot = 0; slot < 8u; slot++) {
+		rg_skeleton skeleton_a;
+		rg_skeleton skeleton_b;
+
+		rg_sci_genome_derive(&genome, 0x5150u, slot);
+		rg_sci_genome_derive(&other, 0x5150u, slot + 1u);
+
+		rg_sci_appearance_build(&first, &genome);
+		rg_sci_appearance_build(&second, &genome);
+		RG_CHECK(memcmp(&first, &second, sizeof(first)) == 0);
+
+		/* Someone else in between must not leave anything behind. */
+		rg_sci_appearance_build(&third, &other);
+		rg_sci_appearance_build(&third, &genome);
+		RG_CHECK(memcmp(&first, &third, sizeof(first)) == 0);
+
+		rg_sci_skeleton_build(&skeleton_a, &first);
+		rg_sci_skeleton_build(&skeleton_b, &second);
+		RG_CHECK(memcmp(&skeleton_a, &skeleton_b, sizeof(skeleton_a)) == 0);
+	}
+}
+
+RG_TEST(test_sci_squad_spans_heights)
+{
+	/* The claim the line-up shot depends on: inside one squad of eight, the height
+	 * spread is a real spread and not three percent. Eight independent draws can
+	 * land close together on one unlucky seed, so the assertion is on the
+	 * distribution over squads - the mean spread, and how often a squad still
+	 * clears 15 cm - rather than on the worst squad. */
+	uint32_t seed;
+	float total = 0.0f;
+	uint32_t squads = 0u;
+	uint32_t wide_enough = 0u;
+
+	for (seed = 0; seed < 200u; seed++) {
+		rg_sci_roster roster;
+		rg_sci_appearance looks[RG_SCI_MAX_ROSTER];
+		float low = 100.0f;
+		float high = 0.0f;
+		uint32_t i;
+
+		RG_CHECK(rg_sci_roster_build(&roster, 0x7E00u + seed, 8u));
+		for (i = 0; i < 8u; i++) {
+			rg_sci_appearance_build(&looks[i], &roster.people[i]);
+			low = rg_min_f(low, looks[i].height);
+			high = rg_max_f(high, looks[i].height);
+		}
+		total += high - low;
+		squads++;
+		if (high - low > 0.15f) {
+			wide_enough++;
+		}
+	}
+
+	/* Uniform draws over 40 cm: the mean range of eight of them is 31 cm. */
+	RG_CHECK(squads > 0u);
+	RG_CHECK(total / (float)squads > 0.26f);
+	RG_CHECK((float)wide_enough > 0.95f * (float)squads);
+}
+
+RG_TEST(test_sci_squad_reads_as_eight_shapes)
+{
+	/* Beyond height: within a squad, the people must differ in the other things a
+	 * silhouette is made of - shoulder breadth against height, and head size - not
+	 * only in how tall they are. */
+	uint32_t seed;
+	float worst_shoulder = 100.0f;
+	float worst_head = 100.0f;
+
+	for (seed = 0; seed < 200u; seed++) {
+		rg_sci_roster roster;
+		rg_sci_appearance looks[RG_SCI_MAX_ROSTER];
+		float low_shoulder = 100.0f;
+		float high_shoulder = 0.0f;
+		float low_head = 100.0f;
+		float high_head = 0.0f;
+		uint32_t i;
+
+		RG_CHECK(rg_sci_roster_build(&roster, 0x9A00u + seed, 8u));
+		for (i = 0; i < 8u; i++) {
+			rg_sci_appearance_build(&looks[i], &roster.people[i]);
+
+			low_shoulder =
+				rg_min_f(low_shoulder, looks[i].shoulder_width / looks[i].height);
+			high_shoulder =
+				rg_max_f(high_shoulder, looks[i].shoulder_width / looks[i].height);
+			low_head = rg_min_f(low_head, looks[i].head_height / looks[i].height);
+			high_head = rg_max_f(high_head, looks[i].head_height / looks[i].height);
+		}
+		worst_shoulder = rg_min_f(worst_shoulder, high_shoulder - low_shoulder);
+		worst_head = rg_min_f(worst_head, high_head - low_head);
+	}
+
+	RG_CHECK(worst_shoulder > 0.020f);
+	RG_CHECK(worst_head > 0.006f);
+}

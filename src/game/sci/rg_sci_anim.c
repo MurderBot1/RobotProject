@@ -121,7 +121,7 @@ typedef struct {
 typedef struct {
 	rg_vec3 wrist[2];
 	rg_vec3 pole[2];
-	float grip;
+	float grip[2]; /* per hand: one fist can be closed round a tool while the other hangs */
 } arm_pose;
 
 /* The spine is driven as angles rather than quaternions, because the idle, gait,
@@ -140,6 +140,8 @@ typedef struct {
 	float head_yaw;
 	float clavicle_lift;
 	float clavicle_forward;
+	float clavicle_skew; /* + forward on one side and back on the other: one shoulder
+				dropped, which is a silhouette nobody else in the row has */
 } spine_pose;
 
 /* --- small maths --------------------------------------------------------- */
@@ -377,8 +379,8 @@ static void spine_apply(anim_ctx *c, const spine_pose *s)
 	BEND(RG_SCI_BONE_SPINE_HIGH, s->high, s->head_yaw * 0.22f, s->side * 0.30f);
 	BEND(RG_SCI_BONE_NECK, s->neck_pitch, s->neck_yaw, 0.0f);
 	BEND(RG_SCI_BONE_HEAD, s->head_pitch * 0.75f, s->head_yaw * 0.68f, 0.0f);
-	BEND(RG_SCI_BONE_CLAVICLE_L, s->clavicle_forward, 0.0f, s->clavicle_lift);
-	BEND(RG_SCI_BONE_CLAVICLE_R, s->clavicle_forward, 0.0f, -s->clavicle_lift);
+	BEND(RG_SCI_BONE_CLAVICLE_L, s->clavicle_forward + s->clavicle_skew, 0.0f, s->clavicle_lift);
+	BEND(RG_SCI_BONE_CLAVICLE_R, s->clavicle_forward - s->clavicle_skew, 0.0f, -s->clavicle_lift);
 
 #undef BEND
 
@@ -481,23 +483,27 @@ static void arms_solve(anim_ctx *c, const arm_pose *arms)
 		   wrist reads as relaxed rather than as a straight stick. */
 		along = rg_v3_sub(arms->wrist[side], c->world[lower].position);
 		bone_aim(c, hand, rg_v3_add(along, rg_v3_scale(c->up, -c->rig.forearm * 0.12f)));
-		hand_curl(c, side, arms->grip);
+		hand_curl(c, side, arms->grip[side]);
 	}
 }
 
 /* The wrist a relaxed arm hangs at: nearly straight down, just outside the hip. The
  * outboard clamp is what stops a hanging arm from cutting into the thigh or the
- * belt on a narrow build. */
+ * belt on a narrow build. How far it reaches down is personal: a person whose
+ * elbows carry more flex hangs their hands higher and further forward, which is
+ * the difference between a loose stand and a squared-away one. */
 static rg_vec3 relaxed_wrist(anim_ctx *c, uint32_t side)
 {
 	float lateral = side == 0 ? 1.0f : -1.0f;
 	rg_vec3 wrist = shoulder_position(c, side);
 	float outboard;
 	float needed = c->rig.hip_half + 0.05f;
+	float flex = c->state->elbow_flex;
+	float hang = 0.885f + 0.075f * flex;
 
-	wrist = rg_v3_add(wrist, rg_v3_scale(c->up, -c->rig.arm * 0.94f));
+	wrist = rg_v3_add(wrist, rg_v3_scale(c->up, -c->rig.arm * hang));
 	wrist = rg_v3_add(wrist, rg_v3_scale(c->right, lateral * -0.03f));
-	wrist = rg_v3_add(wrist, rg_v3_scale(c->forward, 0.02f));
+	wrist = rg_v3_add(wrist, rg_v3_scale(c->forward, 0.015f + 0.075f * flex));
 
 	outboard = rg_v3_dot(flat(rg_v3_sub(wrist, c->state->position)), c->right) * lateral;
 	if (outboard < needed) {
@@ -512,34 +518,58 @@ static void relaxed_poles(anim_ctx *c, arm_pose *arms)
 
 	for (side = 0; side < 2; side++) {
 		float lateral = side == 0 ? 1.0f : -1.0f;
+		float flare = 0.28f + 0.34f * c->state->elbow_flex;
+
 		arms->pole[side] = rg_v3_add(rg_v3_add(shoulder_position(c, side),
-						       rg_v3_scale(c->right, lateral)),
+						       rg_v3_scale(c->right, lateral * flare)),
 					     rg_v3_scale(c->forward, -0.25f));
 	}
 }
 
-/* --- idle tells ---------------------------------------------------------- */
+/* --- stances ------------------------------------------------------------- */
 
-/* Five personal ways of standing still. Each returns wrist targets; the caller
- * blends them in over the tell's own window so shifting posture is itself animated.
- * Hand targets stay outside the torso envelope or clearly in front of it, which is
- * what keeps the arms from cutting through the chest. */
-static void tell_targets(anim_ctx *c, float tell_weight)
+/* The field crew's ways of standing still. Each is a pair of wrist targets and
+ * elbow poles in world space, held for as long as the person is idle rather than
+ * performed once every few seconds: eight people in a line should read as eight
+ * silhouettes from the first frame, not only after their idle cycles drift into
+ * a flourish. What motion they have comes from the breath and the weight shift
+ * underneath, so a held stance never freezes.
+ *
+ * Hand targets stay outside the torso envelope or clearly in front of it, which
+ * is what keeps the arms from cutting through the chest. */
+static void stance_targets(anim_ctx *c)
 {
-	uint32_t tell = c->state->tell % TELL_COUNT;
-	uint32_t tell_side = (c->state->tell & 4u) ? 0u : 1u;
+	const rg_sci_anim_state *state = c->state;
+	uint32_t stance = state->stance % RG_SCI_STANCE_COUNT;
+	uint32_t side = state->stance_side & 1u;
+	uint32_t other = 1u - side;
+	float bias = rg_clamp01(state->stance_bias);
+	float breath = sinf(RG_TAU * state->breath_phase);
+	float lateral = side == 0 ? 1.0f : -1.0f;
+	float depth = c->look->chest_depth * 0.5f;
 	arm_pose arms;
-	rg_vec3 chest = c->world[RG_SCI_BONE_SPINE_MID].position;
+	/* The shoulder line, not a spine bone: every hand a stance places is measured
+	   from the shoulders, so a long-torsoed person and a short one put their hands
+	   in the same place relative to their own body. */
+	rg_vec3 shoulders = rg_v3_scale(rg_v3_add(shoulder_position(c, 0), shoulder_position(c, 1)),
+					0.5f);
 
 	arms.wrist[0] = relaxed_wrist(c, 0);
 	arms.wrist[1] = relaxed_wrist(c, 1);
-	arms.grip = 0.25f;
+	arms.grip[0] = 0.22f + 0.10f * bias;
+	arms.grip[1] = 0.22f + 0.10f * (1.0f - bias);
 	relaxed_poles(c, &arms);
 
-	/* Every tell needs a folded elbow. On a rig whose arm cannot fold - a forearm
-	   limited to a few degrees of flex - asking for clasped hands would drive the
-	   hand through the chest, so the person simply keeps standing with their arms
-	   down instead of posing something the skeleton cannot represent. */
+	if (stance == RG_SCI_STANCE_RELAXED) {
+		arms_solve(c, &arms);
+		return;
+	}
+
+	/* Every stance but the relaxed one folds an elbow. On a rig whose arm cannot
+	   fold - a forearm limited to a few degrees of flex - asking for clasped hands
+	   would drive the hand through the chest, so the person simply keeps standing
+	   with their arms down instead of posing something the skeleton cannot
+	   represent. */
 	{
 		float folded = c->rig.arm_max - c->rig.arm_min;
 
@@ -549,79 +579,124 @@ static void tell_targets(anim_ctx *c, float tell_weight)
 		}
 	}
 
-	switch (tell) {
-	case 0: {
-		/* Hands clasped in front of the belt: both hands meet clear of the belly. */
-		rg_vec3 meet = rg_v3_add(c->pelvis, rg_v3_scale(c->forward, 0.24f));
-		meet = rg_v3_add(meet, rg_v3_scale(c->up, 0.14f));
-		arms.wrist[0] = rg_v3_add(meet, rg_v3_scale(c->right, 0.055f));
-		arms.wrist[1] = rg_v3_add(meet, rg_v3_scale(c->right, -0.045f));
-		arms.grip = 0.55f;
+	switch (stance) {
+	case RG_SCI_STANCE_HAND_ON_HIP: {
+		/* The hand rests on the crest with the elbow flared out and back, which
+		   opens a triangular gap between arm and torso at the waist. */
+		rg_vec3 hip = rg_v3_add(c->pelvis, rg_v3_scale(c->right, lateral *
+									   (c->rig.hip_half + 0.030f)));
+
+		/* Height of the crest above the hip joint, as a share of the torso: a
+		   fixed offset puts the hand at the hip joint, not on the hip, on a
+		   long-legged build. */
+		hip.y = c->pelvis.y + (shoulders.y - c->pelvis.y) * (0.33f + 0.06f * bias) +
+			breath * 0.003f;
+		hip = rg_v3_add(hip, rg_v3_scale(c->forward, -0.02f));
+		arms.wrist[side] = hip;
+		arms.grip[side] = 0.70f;
+		arms.pole[side] =
+			rg_v3_add(arms.pole[side], rg_v3_scale(c->right, lateral * 0.85f));
+		arms.pole[side] = rg_v3_add(arms.pole[side], rg_v3_scale(c->forward, -0.55f));
 		break;
 	}
-	case 1: {
-		/* Arms crossed over the chest, each hand on the opposite biceps. */
-		arms.wrist[0] = rg_v3_add(rg_v3_add(chest, rg_v3_scale(c->right, 0.13f)),
-					  rg_v3_scale(c->forward, 0.15f));
-		arms.wrist[1] = rg_v3_add(rg_v3_add(chest, rg_v3_scale(c->right, -0.13f)),
-					  rg_v3_scale(c->forward, 0.15f));
-		arms.wrist[0] = rg_v3_add(arms.wrist[0], rg_v3_scale(c->up, 0.02f));
-		arms.wrist[1] = rg_v3_add(arms.wrist[1], rg_v3_scale(c->up, 0.02f));
-		arms.pole[0] = rg_v3_add(arms.pole[0], rg_v3_scale(c->forward, -0.35f));
-		arms.pole[1] = rg_v3_add(arms.pole[1], rg_v3_scale(c->forward, -0.35f));
-		arms.grip = 0.3f;
+	case RG_SCI_STANCE_ARMS_FOLDED: {
+		/* Both forearms lie across the chest, the top hand on the far biceps and
+		   the other tucked under it. The elbows stay at the sides and low. */
+		rg_vec3 top = rg_v3_add(shoulders, rg_v3_scale(c->right, -lateral * (0.075f + 0.045f * bias)));
+		rg_vec3 under = rg_v3_add(shoulders, rg_v3_scale(c->right, lateral * (0.090f + 0.035f * bias)));
+
+		top = rg_v3_add(top, rg_v3_scale(c->up, -0.215f + breath * 0.004f));
+		top = rg_v3_add(top, rg_v3_scale(c->forward, depth + 0.095f));
+		under = rg_v3_add(under, rg_v3_scale(c->up, -0.290f + breath * 0.004f));
+		under = rg_v3_add(under, rg_v3_scale(c->forward, depth * 0.85f + 0.065f));
+		arms.wrist[side] = top;
+		arms.wrist[other] = under;
+		arms.grip[side] = 0.10f;
+		arms.grip[other] = 0.10f;
+		arms.pole[side] = rg_v3_add(arms.pole[side], rg_v3_scale(c->right, lateral * 0.60f));
+		arms.pole[side] = rg_v3_add(arms.pole[side], rg_v3_scale(c->forward, -0.55f));
+		arms.pole[other] = rg_v3_add(arms.pole[other], rg_v3_scale(c->right, -lateral * 0.60f));
+		arms.pole[other] = rg_v3_add(arms.pole[other], rg_v3_scale(c->forward, -0.55f));
 		break;
 	}
-	case 2: {
-		/* One hand on the hip, elbow flared back. */
-		float lateral = tell_side == 0 ? 1.0f : -1.0f;
-		rg_vec3 hip = rg_v3_add(c->pelvis, rg_v3_scale(c->right, lateral * (c->rig.hip_half + 0.03f)));
-		hip = rg_v3_add(hip, rg_v3_scale(c->up, 0.06f));
-		arms.wrist[tell_side] = hip;
-		arms.pole[tell_side] = rg_v3_add(arms.pole[tell_side], rg_v3_scale(c->right, lateral * 0.6f));
-		arms.pole[tell_side] =
-			rg_v3_add(arms.pole[tell_side], rg_v3_scale(c->forward, -0.45f));
-		break;
-	}
-	case 3: {
-		/* Adjusting a glove at the opposite wrist. */
-		uint32_t other = 1u - tell_side;
-		rg_vec3 wrist = arms.wrist[other];
-		arms.wrist[tell_side] = rg_v3_add(wrist, rg_v3_scale(c->forward, 0.05f));
-		arms.wrist[tell_side] =
-			rg_v3_add(arms.wrist[tell_side], rg_v3_scale(c->up, 0.03f));
-		arms.pole[tell_side] =
-			rg_v3_add(arms.pole[tell_side], rg_v3_scale(c->forward, 0.35f));
-		arms.grip = 0.5f;
+	case RG_SCI_STANCE_HOLDING_INSTRUMENT: {
+		/* One hand up in front with the fist closed round a tool: low and close
+		   reads as a sample case, high and forward as a reader held up to be
+		   looked at. At the top of the bias the other hand comes up to steady it,
+		   so the two-handed readers and the one-handed ones are different people.
+		   The raised elbow is what carries the silhouette from any angle. */
+		rg_vec3 hold = rg_v3_add(shoulders, rg_v3_scale(c->forward, depth + 0.14f + 0.10f * bias));
+
+		hold = rg_v3_add(hold, rg_v3_scale(c->right, lateral * (0.045f + 0.045f * bias)));
+		hold = rg_v3_add(hold, rg_v3_scale(c->up, -0.100f + 0.240f * bias + breath * 0.004f));
+		arms.wrist[side] = hold;
+		arms.grip[side] = 0.88f;
+		/* The elbow hangs low and forward so the forearm comes up in front of the
+		   chest: a raised hand reads as holding something, an elbow out to the side
+		   reads as a wave. */
+		arms.pole[side] = rg_v3_add(arms.pole[side], rg_v3_scale(c->forward, 0.30f));
+		arms.pole[side] = rg_v3_add(arms.pole[side], rg_v3_scale(c->up, -0.55f));
+		if (bias > 0.55f) {
+			rg_vec3 steady = rg_v3_add(hold, rg_v3_scale(c->right, -lateral * 0.115f));
+			steady = rg_v3_add(steady, rg_v3_scale(c->up, -0.045f));
+			steady = rg_v3_add(steady, rg_v3_scale(c->forward, -0.055f));
+			arms.wrist[other] = steady;
+			arms.grip[other] = 0.62f;
+			arms.pole[other] =
+				rg_v3_add(arms.pole[other], rg_v3_scale(c->forward, 0.30f));
+			arms.pole[other] = rg_v3_add(arms.pole[other], rg_v3_scale(c->up, -0.55f));
+		}
 		break;
 	}
 	default: {
-		/* Hand at the brow, shading the eyes to scan the horizon. */
-		float lateral = tell_side == 0 ? 1.0f : -1.0f;
-		rg_vec3 brow = c->world[RG_SCI_BONE_HEAD].position;
-		brow = rg_v3_add(brow, rg_v3_scale(c->up, c->rig.head_height * 0.02f + 0.10f));
-		brow = rg_v3_add(brow, rg_v3_scale(c->forward, 0.09f));
-		brow = rg_v3_add(brow, rg_v3_scale(c->right, lateral * 0.03f));
-		arms.wrist[tell_side] = brow;
-		arms.pole[tell_side] =
-			rg_v3_add(arms.pole[tell_side], rg_v3_scale(c->forward, 0.55f));
-		arms.grip = 0.15f;
+		/* Hands clasped at the small of the back, shoulders drawn back with them:
+		   the one stance that makes a chest read wider than the shoulders. */
+		rg_vec3 back = rg_v3_add(c->pelvis, rg_v3_scale(c->forward, -(depth * 0.5f + 0.06f + 0.03f * bias)));
+
+		back.y = c->pelvis.y + (shoulders.y - c->pelvis.y) * (0.30f + 0.04f * bias) +
+			 breath * 0.003f;
+		arms.wrist[0] = rg_v3_add(back, rg_v3_scale(c->right, 0.055f));
+		arms.wrist[1] = rg_v3_add(back, rg_v3_scale(c->right, -0.055f));
+		arms.grip[0] = 0.55f;
+		arms.grip[1] = 0.55f;
+		arms.pole[0] = rg_v3_add(arms.pole[0], rg_v3_scale(c->right, 0.55f));
+		arms.pole[0] = rg_v3_add(arms.pole[0], rg_v3_scale(c->forward, -0.45f));
+		arms.pole[1] = rg_v3_add(arms.pole[1], rg_v3_scale(c->right, -0.55f));
+		arms.pole[1] = rg_v3_add(arms.pole[1], rg_v3_scale(c->forward, -0.45f));
 		break;
 	}
-	}
-
-	{
-		rg_vec3 from[2];
-		uint32_t side;
-
-		for (side = 0; side < 2; side++) {
-			from[side] = side == 0 ? relaxed_wrist(c, 0) : relaxed_wrist(c, 1);
-			arms.wrist[side] = rg_v3_lerp(from[side], arms.wrist[side], tell_weight);
-		}
 	}
 
 	arms_solve(c, &arms);
 }
+
+/* The shoulders carry the stance as much as the arms do: a person with their arms
+ * folded rounds forward over them, one with their hands behind their back opens
+ * the chest, and the working shoulder of a raised hand comes with it. */
+static float stance_shoulder_forward(const rg_sci_anim_state *state)
+{
+	switch (state->stance % RG_SCI_STANCE_COUNT) {
+	case RG_SCI_STANCE_ARMS_FOLDED:
+		return 0.06f;
+	case RG_SCI_STANCE_HANDS_BEHIND_BACK:
+		return -0.05f;
+	case RG_SCI_STANCE_HOLDING_INSTRUMENT:
+		return 0.03f;
+	default:
+		return 0.0f;
+	}
+}
+
+static float stance_shoulder_skew(const rg_sci_anim_state *state)
+{
+	float skew = state->shoulder_roll * 0.030f;
+
+	if (state->stance % RG_SCI_STANCE_COUNT == RG_SCI_STANCE_HOLDING_INSTRUMENT) {
+		skew += (state->stance_side & 1u) ? -0.025f : 0.025f;
+	}
+	return skew;
+}
+
 
 /* --- idle ---------------------------------------------------------------- */
 
@@ -629,12 +704,10 @@ static void pose_idle(anim_ctx *c)
 {
 	const rg_sci_anim_state *state = c->state;
 	const rg_sci_appearance *look = c->look;
-	const idle_rhythm *rhythm = &rhythms[state->tell % TELL_COUNT];
 	float breath = sinf(RG_TAU * state->breath_phase);
 	float sway = sinf(RG_TAU * state->sway_phase);
 	float stand = (look->weight_shift - 0.5f) * 2.0f;
 	float shift = rg_clamp_f(sway * 0.65f + stand * 0.35f, -1.0f, 1.0f);
-	float tell_weight = window01(state->tell_phase, 0.20f, 0.24f);
 	/* A couple of centimetres of standing knee bend keeps the legs short enough that
 	   the weight shift never has to drag a planted foot: a straight leg has no slack
 	   to give when the pelvis sways over it. */
@@ -654,7 +727,9 @@ static void pose_idle(anim_ctx *c)
 	spine.head_pitch = c->state->head_pitch;
 	spine.head_yaw = c->state->head_yaw;
 	spine.clavicle_lift = breath * 0.022f + 0.010f;
-	spine.clavicle_forward = look->shoulder_roll * 0.18f + breath * 0.006f;
+	spine.clavicle_forward = look->shoulder_roll * 0.18f + breath * 0.006f +
+				 stance_shoulder_forward(state);
+	spine.clavicle_skew = stance_shoulder_skew(state);
 
 	height = c->ground_y + c->rig.pelvis_height * (1.0f - crouch) - 0.006f * (1.0f + breath);
 	c->pelvis = rg_v3_add(c->state->position, rg_v3_scale(c->right, shift * 0.036f));
@@ -663,10 +738,9 @@ static void pose_idle(anim_ctx *c)
 		rg_v3_sub(c->pelvis, c->skeleton->bones[RG_SCI_BONE_PELVIS].rest.position);
 
 	spine_apply(c, &spine);
-	(void)rhythm;
 
 	legs_solve(c, 1.0f, 0.02f, 0.04f);
-	tell_targets(c, tell_weight);
+	stance_targets(c);
 }
 
 /* --- gait ---------------------------------------------------------------- */
@@ -702,6 +776,7 @@ static void pose_gait(anim_ctx *c, uint32_t mode)
 	spine.head_yaw = state->head_yaw;
 	spine.clavicle_lift = 0.012f;
 	spine.clavicle_forward = look->shoulder_roll * 0.12f + hip_yaw * 0.35f;
+	spine.clavicle_skew = state->shoulder_roll * 0.020f;
 
 	height = c->ground_y + c->rig.pelvis_height * (1.0f - state->crouch * 0.12f) - GAIT_CROUCH +
 		 bob;
@@ -735,7 +810,9 @@ static void pose_gait(anim_ctx *c, uint32_t mode)
 	for (side = 0; side < 2; side++) {
 		float lateral = side == 0 ? 1.0f : -1.0f;
 		float phase_swing = side == 0 ? -cosf(cycle) : cosf(cycle);
-		float bend = run ? 0.62f : 0.90f;
+		/* The same personal elbow carries into the walk: a person whose arms
+		   hang folded swings them folded. */
+		float bend = (run ? 0.62f : 0.90f) + 0.08f * (state->elbow_flex - 0.5f);
 		rg_vec3 dir;
 
 		dir = rg_v3_add(rg_v3_scale(c->up, -cosf(phase_swing * amp)),
@@ -749,7 +826,8 @@ static void pose_gait(anim_ctx *c, uint32_t mode)
 					    rg_v3_add(rg_v3_scale(c->right, lateral * 0.55f),
 						      rg_v3_scale(c->forward, -0.30f)));
 	}
-	arms.grip = run ? 0.55f : 0.28f;
+	arms.grip[0] = run ? 0.55f : 0.28f;
+	arms.grip[1] = arms.grip[0];
 	arms_solve(c, &arms);
 }
 
@@ -791,6 +869,7 @@ static void pose_work(anim_ctx *c)
 	spine.head_yaw = state->head_yaw;
 	spine.clavicle_lift = 0.010f;
 	spine.clavicle_forward = look->shoulder_roll * 0.16f + raise * 0.10f;
+	spine.clavicle_skew = state->shoulder_roll * 0.020f;
 
 	height = c->ground_y + c->rig.pelvis_height * (1.0f - 0.06f - raise * 0.05f);
 	c->pelvis = rg_v3(c->state->position.x, height, c->state->position.z);
@@ -835,7 +914,8 @@ static void pose_work(anim_ctx *c)
 					rg_v3_add(rg_v3_scale(c->right, lateral * 0.7f),
 						  rg_v3_scale(c->up, -0.25f)));
 	}
-	arms.grip = 0.75f;
+	arms.grip[0] = 0.75f;
+	arms.grip[1] = 0.75f;
 	arms_solve(c, &arms);
 }
 
@@ -973,6 +1053,7 @@ static void pose_collapse(anim_ctx *c, float t)
 	spine.head_yaw = 0.0f;
 	spine.clavicle_lift = 0.0f;
 	spine.clavicle_forward = 0.0f;
+	spine.clavicle_skew = 0.0f;
 	spine_apply(c, &spine);
 
 	/* The whole body tips about the horizontal axis across the fall, after the spine
@@ -1069,6 +1150,8 @@ void rg_sci_anim_reset(rg_sci_anim_state *state, const rg_sci_genome *genome)
 	state->hit_dir = rg_v3(0.0f, 0.0f, -1.0f);
 
 	if (genome) {
+		const idle_rhythm *rhythm;
+
 		state->breath_phase = rg_sci_genome_hash01(genome, 0x21u, 0);
 		state->scan_phase = rg_sci_genome_hash01(genome, 0x22u, 0);
 		state->sway_phase = rg_sci_genome_hash01(genome, 0x23u, 0);
@@ -1080,6 +1163,27 @@ void rg_sci_anim_reset(rg_sci_anim_state *state, const rg_sci_genome *genome)
 		}
 		/* Starting mid-stride keeps eight people from stepping in unison. */
 		state->phase = rg_sci_genome_hash01(genome, 0x27u, 0);
+
+		/* How this person stands. The slot shifts where in the cycle a draw lands,
+		   so neighbours in a roster are never the same stance by accident: eight
+		   people in a line cover all five, which is what makes the row read as a
+		   row of individuals rather than eight copies of one pose. */
+		{
+			uint32_t stance =
+				(uint32_t)(rg_sci_genome_hash01(genome, 0x2Au, 0) * (float)RG_SCI_STANCE_COUNT);
+
+			if (stance >= RG_SCI_STANCE_COUNT) {
+				stance = RG_SCI_STANCE_COUNT - 1u;
+			}
+			state->stance = (stance + genome->slot) % RG_SCI_STANCE_COUNT;
+		}
+		state->stance_side = rg_sci_genome_hash01(genome, 0x2Bu, 0) > 0.5f ? 0u : 1u;
+		state->stance_bias = rg_sci_genome_hash01(genome, 0x2Cu, 0);
+		state->elbow_flex = rg_sci_genome_hash01(genome, 0x2Du, 0);
+		state->shoulder_roll = rg_sci_genome_hash01(genome, 0x2Eu, 0) * 2.0f - 1.0f;
+		rhythm = &rhythms[state->tell % TELL_COUNT];
+		state->stance_width = rhythm->stance_width * (0.85f + 0.70f *
+							      rg_sci_genome_hash01(genome, 0x2Fu, 0));
 	}
 }
 
@@ -1142,6 +1246,10 @@ void rg_sci_anim_update(rg_sci_anim_state *state, const rg_sci_anim_input *in, f
 		dt = 0.1f;
 	}
 	rhythm = &rhythms[state->tell % TELL_COUNT];
+	/* A state built without a reset still has to stand on two feet, not one. */
+	if (!(state->stance_width > 0.0f)) {
+		state->stance_width = rhythm->stance_width;
+	}
 
 	moved = flat(rg_v3_sub(in->position, state->position));
 	distance = rg_v3_length(moved);
@@ -1150,7 +1258,7 @@ void rg_sci_anim_update(rg_sci_anim_state *state, const rg_sci_anim_input *in, f
 	   the body before the first step decides anything. */
 	if (state->foot_prev_l.x == 0.0f && state->foot_prev_l.y == 0.0f && state->foot_prev_l.z == 0.0f &&
 	    state->foot_prev_r.x == 0.0f && state->foot_prev_r.y == 0.0f && state->foot_prev_r.z == 0.0f) {
-		float lateral = rhythm->stance_width;
+		float lateral = state->stance_width;
 
 		state->foot_prev_l = rg_v3(in->position.x + cosf(state->yaw) * lateral, 0.0f,
 					   in->position.z - sinf(state->yaw) * lateral);
@@ -1239,10 +1347,10 @@ void rg_sci_anim_update(rg_sci_anim_state *state, const rg_sci_anim_input *in, f
 	if (distance > 0.75f) {
 		/* A teleport is not a step: replant both feet under the new position. */
 		state->phase = 0.0f;
-		state->foot_prev_l = rg_v3(in->position.x + cosf(state->yaw) * rhythm->stance_width, 0.0f,
-					   in->position.z - sinf(state->yaw) * rhythm->stance_width);
-		state->foot_prev_r = rg_v3(in->position.x - cosf(state->yaw) * rhythm->stance_width, 0.0f,
-					   in->position.z + sinf(state->yaw) * rhythm->stance_width);
+		state->foot_prev_l = rg_v3(in->position.x + cosf(state->yaw) * state->stance_width, 0.0f,
+					   in->position.z - sinf(state->yaw) * state->stance_width);
+		state->foot_prev_r = rg_v3(in->position.x - cosf(state->yaw) * state->stance_width, 0.0f,
+					   in->position.z + sinf(state->yaw) * state->stance_width);
 		state->foot_l = state->foot_prev_l;
 		state->foot_r = state->foot_prev_r;
 		state->planted_l = false;
@@ -1280,7 +1388,7 @@ void rg_sci_anim_update(rg_sci_anim_state *state, const rg_sci_anim_input *in, f
 						rg_v3_add(rg_v3_scale(forward,
 								      ahead - duty * stride *
 										      rg_clamp01(p / duty)),
-							  rg_v3_scale(right, lateral * rhythm->stance_width)));
+							  rg_v3_scale(right, lateral * state->stance_width)));
 
 					*planted = true;
 					*prev = rg_v3_distance(*target, ideal) < 0.06f ? *target : ideal;
@@ -1294,7 +1402,7 @@ void rg_sci_anim_update(rg_sci_anim_state *state, const rg_sci_anim_input *in, f
 				rg_vec3 landing = rg_v3_add(
 					state->position,
 					rg_v3_add(rg_v3_scale(forward, ahead + remaining),
-						  rg_v3_scale(right, lateral * rhythm->stance_width)));
+						  rg_v3_scale(right, lateral * state->stance_width)));
 				float arc = sinf(RG_PI * ease01(u));
 
 				if (*planted) {

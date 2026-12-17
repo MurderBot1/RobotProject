@@ -43,6 +43,18 @@ typedef enum {
 	RG_SCI_ANIM_COUNT = 6
 } rg_sci_anim_mode;
 
+/* How a person stands when they are not doing anything. Chosen once from the
+ * genome and held: the stance is what a group of eight reads as eight people
+ * standing, rather than one A-pose repeated. */
+typedef enum {
+	RG_SCI_STANCE_RELAXED = 0,	 /* arms down, personal elbow flex and shoulder roll */
+	RG_SCI_STANCE_HAND_ON_HIP = 1,	 /* one hand on the crest, elbow flared back */
+	RG_SCI_STANCE_ARMS_FOLDED = 2,	 /* forearms crossed, hands under the opposite biceps */
+	RG_SCI_STANCE_HOLDING_INSTRUMENT = 3, /* one hand up in front, closed round a tool */
+	RG_SCI_STANCE_HANDS_BEHIND_BACK = 4,  /* clasped behind the pelvis, chest open */
+	RG_SCI_STANCE_COUNT = 5
+} rg_sci_stance;
+
 /* Ground height under a world point. A null callback means a flat plane at y = 0. */
 typedef struct {
 	float (*height)(void *user, float x, float z);
@@ -99,6 +111,16 @@ typedef struct {
 	float head_yaw, head_pitch; /* smoothed head aim, for look-at and saccades */
 	float arm_swing;
 	float work_lean;
+
+	/* Personal stand, decoded once from the genome and held for life. It is part
+	 * of the state rather than of the pose so an idle reads the same at any time:
+	 * the stance is who they are, not something they do once every few seconds. */
+	uint32_t stance;	/* rg_sci_stance */
+	uint32_t stance_side;	/* which hand the stance uses: 0 left, 1 right */
+	float stance_bias;	/* 0..1, shapes the stance: how high the hand, how tight */
+	float stance_width;	/* lateral half-step of the feet, metres */
+	float elbow_flex;	/* 0..1: how folded a hanging arm is */
+	float shoulder_roll;	/* -1..1: extra, asymmetric clavicle roll */
 } rg_sci_anim_state;
 
 /* Seeds the personal phases, idle tell and cadence from the genome: two people

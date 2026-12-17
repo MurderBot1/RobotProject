@@ -70,7 +70,9 @@ static float unit_of(uint16_t word)
 }
 
 /* Uniform draw pushed gently towards the middle, so a squad has a believable
-   spread with few extremes rather than a flat distribution. */
+   spread with few extremes rather than a flat distribution. Power 1 is the plain
+   uniform draw, which is what the silhouette fields are decoded with: a range the
+   brief asks for has to actually be reached, not merely be possible. */
 static float shaped(uint16_t word, float power)
 {
 	float v = unit_of(word) * 2.0f - 1.0f;
@@ -78,6 +80,15 @@ static float shaped(uint16_t word, float power)
 
 	m = powf(m, power);
 	return (v < 0.0f ? -m : m) * 0.5f + 0.5f;
+}
+
+/* A second, decorrelated draw from the genome. Structural choices that must not
+   ride on a field that already sets something else - head size against body
+   height, belly depth against fat, chest depth against shoulder width - take
+   their randomness from here, so the two are independent within one person. */
+static float spread01(const rg_sci_genome *genome, uint32_t salt)
+{
+	return rg_sci_genome_hash01(genome, salt, 0);
 }
 
 static float mix_range(float value, float lo, float hi)
@@ -109,12 +120,12 @@ void rg_sci_appearance_build(rg_sci_appearance *out, const rg_sci_genome *genome
 	}
 	memset(out, 0, sizeof(*out));
 
-	muscle = shaped(genome->muscle, 0.85f);
-	fat = shaped(genome->build, 1.15f);
-	torso_bias = shaped(genome->torso, 0.9f);
+	muscle = shaped(genome->muscle, 1.0f);
+	fat = shaped(genome->build, 1.0f);
+	torso_bias = shaped(genome->torso, 1.0f);
 	leg_bias = 1.0f - torso_bias;
-	shoulder_bias = shaped(genome->shoulder, 0.8f);
-	hip_bias = shaped(genome->hip, 0.9f);
+	shoulder_bias = shaped(genome->shoulder, 1.0f);
+	hip_bias = shaped(genome->hip, 1.0f);
 
 	/* Face drivers first: head width and depth are derived from them, so a wide
 	   skull has to be known before the head is sized. */
@@ -126,42 +137,59 @@ void rg_sci_appearance_build(rg_sci_appearance *out, const rg_sci_genome *genome
 	out->role = genome->role;
 	out->fat = fat;
 	out->muscle = muscle;
+	/* Where the fat sits. Two heavy people are not the same heavy person: one
+	   carries it in front of the belt, the other round the whole waist. */
+	out->belly = rg_clamp01(fat * (0.20f + 1.05f * spread01(genome, 0x61u)));
 
-	/* Height: 1.55-1.95 m across both sexes, with the sex-specific mean the real
-	   population has, so the squad is not eight people of one height. */
+	/* Height: the whole adult range, 1.55-1.95 m, with the modest sex offset the
+	   population has rather than two separate worlds. Height is the read at ten
+	   paces, so a squad that spans it reads as eight people before anything else
+	   on them is legible. */
 	{
-		float base = genome->sex == RG_SCI_SEX_MALE ? 1.775f : 1.645f;
-		float spread = shaped(genome->height, 1.3f) - 0.5f;
-		h = base + spread * 0.30f;
+		float t = shaped(genome->height, 1.0f);
+		float sex_offset = genome->sex == RG_SCI_SEX_MALE ? 0.016f : -0.016f;
+
+		h = rg_clamp_f(1.55f + 0.40f * t + sex_offset, 1.55f, 1.95f);
 	}
 	out->height = h;
 
-	out->shoulder_width = h * mix_range(shoulder_bias, 0.205f, 0.265f) *
-			      (genome->sex == RG_SCI_SEX_MALE ? 1.045f : 0.965f) *
-			      (1.0f + 0.05f * muscle);
-	out->hip_width = h * mix_range(hip_bias, 0.155f, 0.205f) *
+	out->shoulder_width = h * mix_range(shoulder_bias, 0.198f, 0.258f) *
+			      (genome->sex == RG_SCI_SEX_MALE ? 1.03f : 0.97f) * (1.0f + 0.04f * muscle);
+	out->hip_width = h * mix_range(hip_bias, 0.145f, 0.212f) *
 			 (genome->sex == RG_SCI_SEX_MALE ? 0.96f : 1.06f) * (1.0f + 0.05f * fat);
-	out->chest_width = out->shoulder_width * 0.72f;
-	out->chest_depth = out->chest_width * mix_range(shaped(genome->width_bias, 1.0f), 0.56f, 0.74f);
-	out->waist_width = out->chest_width * (0.66f + 0.20f * fat - 0.03f * muscle);
-	out->waist_depth = out->chest_depth * (0.72f + 0.16f * fat);
-	out->hip_depth = out->hip_width * 0.62f;
+	/* Frame: broad versus narrow and shallow versus deep are two separate axes,
+	   which is what makes a wide man and a thin deep-chested one read differently
+	   from the front as well as from the side. */
+	out->chest_width = out->shoulder_width * mix_range(spread01(genome, 0x62u), 0.66f, 0.78f);
+	out->chest_depth = out->chest_width * mix_range(spread01(genome, 0x63u), 0.50f, 0.80f);
+	out->waist_width = out->chest_width * (0.60f + 0.12f * fat + 0.15f * out->belly - 0.05f * muscle);
+	out->waist_depth = out->chest_depth * (0.66f + 0.14f * fat + 0.22f * out->belly);
+	out->hip_depth = out->hip_width * (0.58f + 0.10f * fat);
 
-	out->leg_length = h * (0.455f + 0.045f * leg_bias - 0.01f * fat);
-	out->arm_length = h * (0.435f + 0.02f * torso_bias);
-	out->neck_length = h * (0.032f + 0.012f * unit_of(genome->neck));
-	out->neck_radius = h * (0.033f + 0.006f * unit_of(genome->neck)) * (0.92f + 0.16f * muscle);
+	/* Limb length against torso length, and the arms against the legs, so the
+	   person is a set of proportions rather than one scaled body. */
+	out->leg_length = h * (0.442f + 0.058f * leg_bias - 0.012f * fat);
+	out->arm_length = h * (0.422f + 0.048f * torso_bias);
+	out->neck_length = h * (0.028f + 0.026f * unit_of(genome->neck));
+	out->neck_radius = h * (0.031f + 0.007f * unit_of(genome->neck)) * (0.90f + 0.20f * muscle);
 
-	/* Head: 7.2 to 8.1 heads tall, which is what makes a figure read as adult. */
-	out->head_height = h / mix_range(shaped(genome->torso, 1.0f), 7.6f, 8.4f);
-	out->head_width = out->head_height * mix_range(out->face.skull_width, 0.62f, 0.72f);
-	out->head_depth = out->head_height * mix_range(out->face.skull_length, 0.74f, 0.86f);
+	/* Head: 7.1 to 8.55 heads tall, drawn independently of body height, because a
+	   short person with a large head and a tall one with a small head are both
+	   ordinary and in a line-up they are unmistakably two people. */
+	{
+		float heads = mix_range(spread01(genome, 0x64u), 7.1f, 8.55f);
+
+		out->head_height = h / heads;
+		out->head_width = out->head_height * mix_range(out->face.skull_width, 0.58f, 0.76f);
+		out->head_depth = out->head_height * mix_range(out->face.skull_length, 0.70f, 0.90f);
+	}
 	out->eye_height = h * 0.936f - out->head_height * 0.05f;
-	out->shoulder_y = h * 0.818f;
+	out->shoulder_y = h * (0.802f + 0.026f * leg_bias);
+	out->arm_splay = 0.52f + 0.26f * spread01(genome, 0x65u) + 0.06f * out->muscle;
 
 	{
-		float limb = shaped(genome->limb, 0.9f);
-		float limb_scale = mix_range(limb, 0.82f, 1.18f);
+		float limb = shaped(genome->limb, 1.0f);
+		float limb_scale = mix_range(limb, 0.78f, 1.24f);
 
 		out->upperarm_radius = h * 0.026f * limb_scale * (0.92f + 0.22f * muscle);
 		out->forearm_radius = h * 0.022f * limb_scale * (0.9f + 0.2f * muscle);
@@ -171,27 +199,30 @@ void rg_sci_appearance_build(rg_sci_appearance *out, const rg_sci_genome *genome
 		out->ankle_radius = h * 0.0185f * limb_scale;
 	}
 
-	out->hand_length = h * mix_range(unit_of(genome->hand), 0.099f, 0.115f);
+	out->hand_length = h * mix_range(unit_of(genome->hand), 0.095f, 0.120f);
 	out->hand_width = out->hand_length * 0.46f;
 	out->palm_thickness = out->hand_length * 0.19f;
-	out->foot_length = h * mix_range(unit_of(genome->foot), 0.142f, 0.158f);
+	out->foot_length = h * mix_range(unit_of(genome->foot), 0.136f, 0.163f);
 	out->foot_width = out->foot_length * 0.36f;
 
 	/* Torso profile, pelvis floor to neck base. The levels are what the body loft and
-	   the suit both read, so the garment cannot clip. */
+	   the suit both read, so the garment cannot clip. Their heights are fractions of
+	   the torso's own span, because a long-legged person has a short torso: absolute
+	   steps would put the shoulder ring below the chest ring on a short-legged
+	   build and fold the loft back on itself. */
 	pelvis_y = out->leg_length * 0.94f;
 	neck_y = out->shoulder_y + 0.012f * h;
-	level_y[0] = pelvis_y - 0.055f * h;
-	level_y[1] = pelvis_y - 0.01f * h;
-	level_y[2] = pelvis_y + 0.045f * h;
-	level_y[3] = pelvis_y + 0.10f * h;
-	level_y[4] = pelvis_y + 0.155f * h;
-	level_y[5] = pelvis_y + 0.21f * h;
-	level_y[6] = pelvis_y + 0.265f * h;
-	level_y[7] = pelvis_y + 0.32f * h;
-	level_y[8] = pelvis_y + 0.375f * h;
-	level_y[9] = neck_y - 0.075f * h;
-	level_y[10] = neck_y;
+	{
+		static const float level_frac[RG_SCI_BODY_LEVELS] = { 0.00f, 0.105f, 0.21f, 0.315f,
+								      0.42f, 0.52f,  0.62f, 0.72f,
+								      0.81f, 0.925f, 1.00f };
+		float bottom = pelvis_y - 0.055f * h;
+		float span = rg_max_f(neck_y - bottom, 0.20f * h);
+
+		for (i = 0; i < RG_SCI_BODY_LEVELS; i++) {
+			level_y[i] = bottom + span * level_frac[i];
+		}
+	}
 
 	{
 		float hipx = out->hip_width * 0.5f;
@@ -305,13 +336,16 @@ void rg_sci_appearance_build(rg_sci_appearance *out, const rg_sci_genome *genome
 	{
 		float posture = shaped(genome->posture, 1.0f);
 
-		out->stoop = rg_clamp01(0.15f + 0.45f * posture + 0.35f * out->age);
-		out->head_forward = rg_clamp01(0.1f + 0.5f * posture);
-		out->shoulder_roll = rg_clamp01(0.2f + 0.5f * posture);
+		/* Posture spans from a straight-backed 24-year-old to a heavily stooped
+		   one: it is the second thing a line-up reads after height, because it
+		   changes where the head sits over the feet. */
+		out->stoop = rg_clamp01(0.06f + 0.62f * posture + 0.30f * out->age);
+		out->head_forward = rg_clamp01(0.05f + 0.62f * posture);
+		out->shoulder_roll = rg_clamp01(0.08f + 0.70f * posture + 0.10f * spread01(genome, 0x66u));
 	}
-	out->hip_tilt = rg_clamp01(unit_of(genome->posture));
-	out->knee_bend = rg_clamp01(0.05f + 0.12f * unit_of(genome->posture));
-	out->weight_shift = unit_of(genome->posture);
+	out->hip_tilt = rg_clamp01(0.70f * unit_of(genome->posture) + 0.30f * spread01(genome, 0x67u));
+	out->knee_bend = rg_clamp01(0.04f + 0.16f * spread01(genome, 0x68u));
+	out->weight_shift = rg_clamp01(0.50f * unit_of(genome->posture) + 0.50f * spread01(genome, 0x69u));
 
 	out->hair_style = (uint32_t)(unit_of(genome->hair_style) * 12.0f);
 	if (out->hair_style > 11) {
@@ -423,7 +457,7 @@ void rg_sci_skeleton_build(rg_skeleton *out_skeleton, const rg_sci_appearance *l
 	identity = rg_quat_identity();
 	h = look->height;
 
-	arm_splay = 0.60f + 0.12f * look->muscle; /* ~34 degrees off vertical */
+	arm_splay = look->arm_splay > 0.0f ? look->arm_splay : 0.60f + 0.12f * look->muscle;
 	leg_side = look->hip_width * 0.30f;
 	hip_y = look->leg_length * 0.94f - 0.02f * h;
 	ankle_y = 0.038f * h;
