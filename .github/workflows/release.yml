@@ -38,6 +38,12 @@ jobs:
         run: |
           set -u
           latest="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name 2>/dev/null || true)"
+          # A 404 comes back as a JSON error body on stdout, so keep the value
+          # only when it actually looks like a release tag.
+          case "$latest" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) latest="" ;;
+          esac
           if [ -z "$latest" ]; then
             git tag --list 'v*' --sort=-v:refname > "$RUNNER_TEMP/tags.txt"
             latest="$(head -n 1 "$RUNNER_TEMP/tags.txt")"
