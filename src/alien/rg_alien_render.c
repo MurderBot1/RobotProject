@@ -21,6 +21,10 @@ typedef struct {
 	const rg_alien_mesh *source;
 	rg_alien_vertex *skinned;
 	rg_mesh mesh;
+	/* The eyes are a second draw: a lens material on their own mesh. */
+	const rg_alien_mesh *eye_source;
+	rg_alien_vertex *eye_skinned;
+	rg_mesh eye_mesh;
 	rg_vec3 position;
 	rg_vec3 facing;
 	float yaw;
@@ -34,6 +38,10 @@ struct rg_alien_render {
 	rg_alien_instance instances[RG_ALIEN_RENDER_MAX_INSTANCES];
 	rg_mesh meshes[RG_ALIEN_SPECIES_COUNT][RG_ALIEN_MORPH_VARIANTS];
 	rg_material materials[RG_ALIEN_SPECIES_COUNT];
+	rg_material eye_materials[RG_ALIEN_SPECIES_COUNT];
+	rg_mesh eye_meshes[RG_ALIEN_SPECIES_COUNT][RG_ALIEN_MORPH_VARIANTS];
+	rg_alien_mesh eye_sources[RG_ALIEN_SPECIES_COUNT][RG_ALIEN_MORPH_VARIANTS];
+	bool eye_ready[RG_ALIEN_SPECIES_COUNT][RG_ALIEN_MORPH_VARIANTS];
 	rg_alien_maps maps[RG_ALIEN_SPECIES_COUNT];
 	/* The generated meshes live in the caller's arena; the descriptor structs are
 	 * kept here so the pointers into that arena stay valid. */
@@ -131,6 +139,19 @@ rg_alien_render *rg_alien_render_create(rg_gfx *gfx, rg_arena *arena, uint32_t c
 		desc.debug_name = "alien";
 		render->materials[species] = rg_gfx_material_create(gfx, &desc);
 
+		/* The eye is the one place the hide is wrong: a lens is dark and wet, and
+		 * the contrast against the scaled rim is what makes the socket read. */
+		desc.albedo = flat_normal;
+		desc.normal = flat_normal;
+		desc.orm = flat_normal;
+		desc.albedo_tint = rg_v4(0.04f, 0.045f, 0.06f, 1.0f);
+		desc.roughness = 0.16f;
+		desc.metallic = 0.20f;
+		desc.normal_strength = 0.2f;
+		desc.emissive = surface.glow * 0.05f;
+		desc.debug_name = "alien eye";
+		render->eye_materials[species] = rg_gfx_material_create(gfx, &desc);
+
 		for (uint32_t variant = 0; variant < RG_ALIEN_MORPH_VARIANTS; variant++) {
 			rg_alien_mesh *mesh = &render->sources[species][variant];
 			rg_mesh_bounds bounds;
@@ -140,7 +161,7 @@ rg_alien_render *rg_alien_render_create(rg_gfx *gfx, rg_arena *arena, uint32_t c
 			 * `.variant` alone would build the same animal eight times and leave
 			 * every other instance's skeleton describing a different creature. */
 			rg_alien_genome_variant(species, 5150u, variant, &morph);
-			if (!rg_alien_mesh_build(arena, &morph, 0u, mesh)) {
+			if (!rg_alien_mesh_build_body(arena, &morph, 0u, mesh)) {
 				continue;
 			}
 			bounds.min = mesh->bounds_min;
@@ -154,6 +175,13 @@ rg_alien_render *rg_alien_render_create(rg_gfx *gfx, rg_arena *arena, uint32_t c
 				gfx, (const rg_vertex *)mesh->vertices, mesh->vertex_count,
 				mesh->indices, mesh->index_count, &bounds);
 			render->source_ready[species][variant] = true;
+			{
+				rg_alien_genome eye_genome;
+
+				rg_alien_genome_variant(species, 5150u, variant, &eye_genome);
+				render->eye_ready[species][variant] = rg_alien_mesh_build_eyes(
+					arena, &eye_genome, 0u, &render->eye_sources[species][variant]);
+			}
 		}
 	}
 	return render;
@@ -169,6 +197,10 @@ void rg_alien_render_destroy(rg_gfx *gfx, rg_alien_render *render)
 			rg_gfx_mesh_destroy(gfx, render->instances[i].mesh);
 		}
 		free(render->instances[i].skinned);
+		free(render->instances[i].eye_skinned);
+		if (render->instances[i].eye_mesh != RG_MESH_NONE) {
+			rg_gfx_mesh_destroy(gfx, render->instances[i].eye_mesh);
+		}
 	}
 	for (uint32_t species = 0; species < RG_ALIEN_SPECIES_COUNT; species++) {
 		for (uint32_t variant = 0; variant < RG_ALIEN_MORPH_VARIANTS; variant++) {
@@ -178,6 +210,9 @@ void rg_alien_render_destroy(rg_gfx *gfx, rg_alien_render *render)
 		}
 		if (render->materials[species] != RG_MATERIAL_NONE) {
 			rg_gfx_material_destroy(gfx, render->materials[species]);
+		}
+		if (render->eye_materials[species] != RG_MATERIAL_NONE) {
+			rg_gfx_material_destroy(gfx, render->eye_materials[species]);
 		}
 		rg_alien_maps_destroy(gfx, &render->maps[species]);
 	}
@@ -219,6 +254,16 @@ bool rg_alien_render_place(rg_alien_render *render, const rg_alien_genome *genom
 		free(instance->skinned);
 		instance->skinned = NULL;
 		return false;
+	}
+	if (render->eye_ready[genome->species][variant]) {
+		instance->eye_source = &render->eye_sources[genome->species][variant];
+		instance->eye_skinned = malloc(sizeof(rg_alien_vertex) *
+					       (size_t)instance->eye_source->vertex_count);
+		if (instance->eye_skinned) {
+			instance->eye_mesh = rg_gfx_mesh_create_dynamic(
+				render->gfx, instance->eye_source->vertex_count,
+				instance->eye_source->index_count);
+		}
 	}
 	instance->position = position;
 	instance->yaw = yaw;
@@ -263,6 +308,9 @@ void rg_alien_render_tick(rg_alien_render *render, float dt, const rg_alien_grou
 				    root, &instance->pose);
 		rg_alien_pose_palette(&instance->skeleton, &instance->pose, palette);
 		rg_alien_skin_cpu(instance->source, palette, instance->skinned);
+		if (instance->eye_source && instance->eye_skinned) {
+			rg_alien_skin_cpu(instance->eye_source, palette, instance->eye_skinned);
+		}
 	}
 }
 
@@ -290,6 +338,17 @@ void rg_alien_render_draw(rg_alien_render *render, rg_gfx *gfx, uint32_t view_in
 		rg_gfx_draw(gfx, view_index, instance->mesh,
 			    render->materials[instance->genome.species],
 			    rg_mat4_from_transform(root));
+		if (instance->eye_mesh != RG_MESH_NONE && instance->eye_skinned &&
+		    render->eye_materials[instance->genome.species] != RG_MATERIAL_NONE &&
+		    rg_gfx_mesh_update(gfx, instance->eye_mesh,
+				       (const rg_vertex *)instance->eye_skinned,
+				       instance->eye_source->vertex_count,
+				       instance->eye_source->indices,
+				       instance->eye_source->index_count)) {
+			rg_gfx_draw(gfx, view_index, instance->eye_mesh,
+				    render->eye_materials[instance->genome.species],
+				    rg_mat4_from_transform(root));
+		}
 	}
 }
 

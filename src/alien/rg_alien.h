@@ -271,6 +271,13 @@ typedef struct {
  * creature, each further level roughly quarters the triangles. */
 bool rg_alien_mesh_build(rg_arena *arena, const rg_alien_genome *genome, uint32_t lod,
 			 rg_alien_mesh *out);
+/* The eyes alone, as their own mesh, weighted to the head joint: drawn with a
+ * lens material while the rest of the creature keeps its hide. */
+bool rg_alien_mesh_build_eyes(rg_arena *arena, const rg_alien_genome *genome, uint32_t lod,
+			      rg_alien_mesh *out);
+/* The body without its eyes, for a renderer that draws them as a lens. */
+bool rg_alien_mesh_build_body(rg_arena *arena, const rg_alien_genome *genome, uint32_t lod,
+			      rg_alien_mesh *out);
 uint32_t rg_alien_mesh_lod_count(uint32_t lod);
 
 typedef struct {
