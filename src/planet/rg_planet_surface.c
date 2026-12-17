@@ -199,7 +199,12 @@ static float base_relief(const rg_planet_def *def, const layer_descs *layers, fl
 
 	/* Ranges form belts, not blankets: this mask decides where orogeny happened. */
 	tectonic = rg_fbm2(layers->tectonic, wx + 3117.0f, wz - 1973.0f);
-	belt = rg_smoothstep_f(-0.20f, 0.42f, tectonic);
+	/* A range is a belt, not a blanket: the mask is squared so orogeny is rare,
+	   and most of a planet is plains and basins. A gentle mask puts mountains on
+	   every square metre, which at mountain frequency is a corrugated sheet
+	   rather than a landscape. */
+	belt = rg_smoothstep_f(0.22f, 0.62f, tectonic);
+	belt *= belt;
 	ridge = rg_ridged2(layers->ridge, wx, wz);
 	{
 		/* Sharpness as a curve rather than a powf: r^2 for soft hills blending to
@@ -222,13 +227,18 @@ static float base_relief(const rg_planet_def *def, const layer_descs *layers, fl
 	   the ground stands above the water so a channel opens at the coast. */
 	canyon_field = rg_ridged2(layers->canyon, wx + 811.0f, wz - 523.0f);
 	canyon_distance = fabsf(canyon_field - 0.58f);
-	carve = 1.0f - rg_smoothstep_f(0.0f, def->canyon_width * 0.70f, canyon_distance);
+	/* A canyon is a channel, not a basin: carve only a narrow band either side of
+	   the crest, or the whole planet becomes a mesh of cells with the ridges as
+	   walls, which is what a wide carve does. */
+	carve = 1.0f - rg_smoothstep_f(0.0f, def->canyon_width * 0.22f, canyon_distance);
 
 	/* Squared: a canyon floor is rounded, and a V-shaped floor puts a corner in
 	   the height field that a 0.5 m grid cannot follow. */
 	carve *= carve;
 	base = land + mountains;
-	canyon_distance = def->canyon_depth * carve;
+	/* Canyons cut the plains; a canyon running along a ridge crest is a trench
+	   with no catchment, and it is what turns a range into a mesh of cells. */
+	canyon_distance = def->canyon_depth * carve * (1.0f - 0.75f * belt);
 	if (def->sea_level > -1.0e5f) {
 		float above = base - def->sea_level;
 		float taper = rg_clamp01(above / 90.0f + 0.35f);
@@ -278,21 +288,22 @@ static float base_relief(const rg_planet_def *def, const layer_descs *layers, fl
 		float bedded = rg_smoothstep_f(-0.18f, 0.34f,
 					       rg_fbm2(layers->tectonic, x * 14.0f + 4211.0f,
 						       z * 14.0f - 1777.0f));
-		/* Benches read as ledges, not as dunes: the relief a bench can add is
-		   capped well below the full step, because a full-step terrace on every
-		   slope is corduroy and corduroy is the tell of a procedural planet. */
-		float strength = def->terrace_strength * bedded * bedded * 0.55f;
+		/* A ledge, not a staircase. Three things have to be true or a terraced
+		   height reads as a machined topographic model: the relief a bench adds
+		   must be a fraction of its step (so a slope is a slope with the odd lip
+		   on it), the riser must be short (a lip, not a wave), and the bedding
+		   plane must drift only gently, because a large warp smears the benches
+		   into marbled contours. The fine banding a real cliff shows is the
+		   material's job, not the height's. */
+		float strength = def->terrace_strength * bedded * bedded * 0.20f;
 		float band = base / def->terrace_step;
 		float frac;
 		float riser;
 
 		if (strength > 0.002f) {
-			/* A noise offset on the band index keeps a bench from running level
-			   across the whole planet, which is the other tell of a generated
-			   world. */
-			band += rg_fbm2(layers->tectonic, x + 91.0f, z - 47.0f) * 1.6f;
+			band += rg_fbm2(layers->tectonic, x + 91.0f, z - 47.0f) * 0.35f;
 			frac = band - floorf(band);
-			riser = rg_smoothstep_f(0.62f, 0.94f, frac);
+			riser = rg_smoothstep_f(0.88f, 0.97f, frac);
 			terraced = (floorf(band) + riser) * def->terrace_step;
 			terraced = rg_lerp_f(base, terraced, strength);
 		}

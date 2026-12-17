@@ -43,9 +43,11 @@ static void view_task_rows(void *data, uint32_t begin, uint32_t end)
 /* A camera with a hill twenty metres in front of it photographs the hill. Walk
    the azimuth away from the chosen heading until the near ground is clear, and
    give up on the original if nothing is. */
-static float clear_azimuth(const rg_planet_def *def, rg_vec3 eye, float yaw)
+static float clear_azimuth(const rg_planet_def *def, rg_vec3 eye, float yaw, float *out_eye_y)
 {
 	int32_t attempt;
+
+	*out_eye_y = eye.y;
 
 	for (attempt = 0; attempt < 24; attempt++) {
 		float step = ((attempt & 1) ? -1.0f : 1.0f) * (float)((attempt + 1) / 2) * (RG_TAU / 24.0f);
@@ -64,6 +66,24 @@ static float clear_azimuth(const rg_planet_def *def, rg_vec3 eye, float yaw)
 		if (clear) {
 			return candidate;
 		}
+	}
+
+	/* Nothing is open at eye level: stand on the highest ground within a hundred
+	   metres and look out from there. A photograph of the inside of a hill is not
+	   a view, and a blank frame is not evidence. */
+	{
+		float best = eye.y;
+		int32_t k;
+
+		for (k = 0; k < 8; k++) {
+			float a = (float)k * (RG_TAU / 8.0f);
+			float h = rg_planet_height(def, eye.x + cosf(a) * 100.0f, eye.z + sinf(a) * 100.0f);
+
+			if (h > best) {
+				best = h;
+			}
+		}
+		*out_eye_y = best + 6.0f;
 	}
 
 	return yaw;
@@ -334,7 +354,10 @@ int main(int argc, char **argv)
 					}
 				}
 				if (best > -1.0e8f) {
-					yaw = clear_azimuth(&def, eye, best_azimuth);
+					float lifted = eye.y;
+
+					yaw = clear_azimuth(&def, eye, best_azimuth, &lifted);
+					eye.y = lifted;
 				}
 			}
 
