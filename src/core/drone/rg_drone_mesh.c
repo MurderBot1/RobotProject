@@ -60,8 +60,9 @@ static rg_primitive_desc primitive_for(const rg_drone_part *part)
 	memset(&desc, 0, sizeof(desc));
 	switch (part->kind) {
 	case RG_DRONE_PART_BOX:
-		/* A unit cube, scaled to the part's extents by the part transform. */
-		desc.kind = RG_PRIMITIVE_CUBE;
+		/* A bevelled unit box, scaled to the part's extents by the part transform, so
+		   every panel edge catches a highlight instead of ending in a hairline. */
+		desc.kind = RG_PRIMITIVE_BEVEL_BOX;
 		desc.radius = 0.5f;
 		desc.height = 1.0f;
 		break;
@@ -91,7 +92,7 @@ static rg_primitive_desc primitive_for(const rg_drone_part *part)
 		desc.height = positive(part->height, part->size.y);
 		break;
 	default:
-		desc.kind = RG_PRIMITIVE_CUBE;
+		desc.kind = RG_PRIMITIVE_BEVEL_BOX;
 		desc.radius = 0.5f;
 		desc.height = 1.0f;
 		break;
@@ -296,6 +297,22 @@ bool rg_drone_mesh_build(const rg_drone *drone, rg_drone_mesh *out, rg_vertex *v
 		out->slots[material].vertex_count = writer.vertex_count - writer.slot_first_vertex;
 		out->slots[material].first_index = writer.slot_first_index;
 		out->slots[material].index_count = writer.index_count - writer.slot_first_index;
+
+		/* Tangents come from the UVs of the assembled slot rather than from the
+		   generator, which leaves them zeroed: deriving them here means a bevelled
+		   face gets a basis orthogonal to its own normal instead of a fallback that
+		   can end up parallel to it. */
+		if (out->slots[material].vertex_count >= 3u &&
+		    out->slots[material].index_count >= 3u) {
+			rg_mesh_data slot_view;
+
+			memset(&slot_view, 0, sizeof(slot_view));
+			slot_view.vertices = &vertices[out->slots[material].first_vertex];
+			slot_view.vertex_count = out->slots[material].vertex_count;
+			slot_view.indices = &indices[out->slots[material].first_index];
+			slot_view.index_count = out->slots[material].index_count;
+			rg_mesh_generate_tangents(&slot_view);
+		}
 
 		if (writer.failed) {
 			break;
