@@ -24,6 +24,10 @@ concurrency:
 jobs:
   release:
     name: Build and publish the Windows executable
+    # Push runs are started for feature-branch pushes on this repository even
+    # though the trigger names main, so the branch is checked again here: only
+    # main's own pushes, and dispatches, publish anything.
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
