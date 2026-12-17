@@ -236,6 +236,63 @@ static bool download_asset(const wchar_t *url, const wchar_t *destination, size_
 	return status == 200;
 }
 
+/* Largest download we are willing to inspect or swap in. */
+#define RG_DOWNLOAD_INSPECTION_LIMIT (64u * 1024u * 1024u)
+
+static char *read_whole_file(const wchar_t *path, size_t *out_length)
+{
+	HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+				  FILE_ATTRIBUTE_NORMAL, NULL);
+	LARGE_INTEGER size;
+	char *contents;
+	DWORD read = 0;
+
+	if (file == INVALID_HANDLE_VALUE) {
+		return NULL;
+	}
+	if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0 ||
+	    (unsigned long long)size.QuadPart > RG_DOWNLOAD_INSPECTION_LIMIT) {
+		CloseHandle(file);
+		return NULL;
+	}
+
+	contents = malloc((size_t)size.QuadPart);
+	if (!contents) {
+		CloseHandle(file);
+		return NULL;
+	}
+	if (!ReadFile(file, contents, (DWORD)size.QuadPart, &read, NULL) || read != size.QuadPart) {
+		free(contents);
+		CloseHandle(file);
+		return NULL;
+	}
+
+	CloseHandle(file);
+	if (out_length) {
+		*out_length = (size_t)read;
+	}
+	return contents;
+}
+
+static bool file_carries_version(const wchar_t *path, const char *tag)
+{
+	const char *version = tag;
+	size_t length = 0;
+	char *contents = read_whole_file(path, &length);
+	bool found;
+
+	if (!contents) {
+		return false;
+	}
+
+	if (*version == 'v' || *version == 'V') {
+		version++;
+	}
+	found = rg_update_payload_matches_version(contents, length, version);
+	free(contents);
+	return found;
+}
+
 static bool file_looks_like_exe(const wchar_t *path)
 {
 	HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
@@ -367,6 +424,12 @@ rg_update_result rg_update_run(bool headless)
 	if (!file_looks_like_exe(download_path)) {
 		DeleteFileW(download_path);
 		rg_diag_log("update: download was not a Windows executable (%lu bytes)", (unsigned long)bytes);
+		return RG_UPDATE_RESULT_FAILED;
+	}
+
+	if (!file_carries_version(download_path, tag)) {
+		DeleteFileW(download_path);
+		rg_diag_log("update: the downloaded binary does not report version %s", tag);
 		return RG_UPDATE_RESULT_FAILED;
 	}
 

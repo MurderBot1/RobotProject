@@ -23,6 +23,7 @@ int main(void)
 	RG_RUN(test_update_decides_from_tag);
 	RG_RUN(test_update_reports_indeterminate);
 	RG_RUN(test_update_selects_the_published_asset);
+	RG_RUN(test_update_payload_version_check);
 
 	RG_RUN(test_json_reads_flat_strings);
 	RG_RUN(test_json_reads_asset_url);
