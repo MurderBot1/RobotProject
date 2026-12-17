@@ -68,6 +68,16 @@ int main(void)
 	RG_RUN(test_planet_mesh_vegetation);
 	RG_RUN(test_planet_mesh_triangles_are_sound);
 	RG_RUN(test_planet_mesh_build_cost);
+	RG_RUN(test_planet_stream_releases_every_handle);
+	RG_RUN(test_planet_stream_stays_bounded);
+	RG_RUN(test_planet_stream_does_not_allocate_per_frame);
+	RG_RUN(test_planet_stream_has_no_hitch);
+	RG_RUN(test_planet_stream_covers_the_view);
+	RG_RUN(test_planet_stream_lod_discipline);
+	RG_RUN(test_planet_stream_is_deterministic);
+	RG_RUN(test_planet_stream_update_cost);
+	RG_RUN(test_planet_stream_evicts_under_a_tight_budget);
+	RG_RUN(test_planet_stream_runs_on_the_job_system);
 
 	printf("tests: %d checks, %d failures\n", rg_tests.checks, rg_tests.failures);
 	return rg_tests.failures == 0 ? 0 : 1;

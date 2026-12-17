@@ -64,5 +64,15 @@ void test_planet_mesh_water_sheet(void);
 void test_planet_mesh_vegetation(void);
 void test_planet_mesh_triangles_are_sound(void);
 void test_planet_mesh_build_cost(void);
+void test_planet_stream_releases_every_handle(void);
+void test_planet_stream_stays_bounded(void);
+void test_planet_stream_does_not_allocate_per_frame(void);
+void test_planet_stream_has_no_hitch(void);
+void test_planet_stream_covers_the_view(void);
+void test_planet_stream_lod_discipline(void);
+void test_planet_stream_is_deterministic(void);
+void test_planet_stream_update_cost(void);
+void test_planet_stream_evicts_under_a_tight_budget(void);
+void test_planet_stream_runs_on_the_job_system(void);
 
 #endif
