@@ -250,123 +250,130 @@ RG_TEST(test_audio_patches_are_ordered_and_sane)
 #include "rg_audio.h"
 #include "rg_robot_audio_mixer.h"
 
-static void listener_at_origin(rg_mixer *mixer)
-{
-	rg_audio_listener listener;
+/* Renders one event through the mixer with the listener `listener_x` metres to the
+   side of the source, and reports the peak, the RMS, the final block's peak and
+   whether the mix ever went non-finite. The bus and the positional flag are the
+   bridge's job, so this measures them from the outside. */
+typedef struct {
+	float peak;
+	float rms;
+	bool finite;
+	bool played;
+	float gain_reduction;
+	float tail_peak;
+} mix_probe;
 
+static mix_probe probe_sound(rg_robot_sound sound, float listener_x, float source_x, int blocks)
+{
+	rg_mixer *mixer = rg_mixer_create(48000, 32);
+	rg_audio_listener listener;
+	rg_robot_sound_event event;
+	mix_probe probe;
+	float block[960];
+	double energy = 0.0;
+
+	memset(&probe, 0, sizeof(probe));
+	if (mixer == NULL) {
+		return probe;
+	}
 	memset(&listener, 0, sizeof(listener));
-	listener.position[2] = 0.0f;
+	listener.position[0] = listener_x;
 	listener.forward[2] = -1.0f;
 	listener.right[0] = 1.0f;
-	listener.forward[1] = 0.0f;
 	rg_mixer_set_listener(mixer, &listener);
+
+	memset(&event, 0, sizeof(event));
+	event.sound = sound;
+	event.position = rg_v3(source_x, 0.0f, -1.0f);
+	event.gain = 1.0f;
+	event.pitch = 1.0f;
+	probe.played = rg_robot_audio_play(mixer, &event) != RG_VOICE_NONE;
+	probe.finite = true;
+
+	for (int b = 0; b < blocks; ++b) {
+		rg_mixer_render(mixer, block, 480);
+		for (int i = 0; i < 960; ++i) {
+			float v = block[i];
+
+			if (!(v == v) || v > 1.0e6f || v < -1.0e6f) {
+				probe.finite = false;
+			}
+			if (fabsf(v) > probe.peak) {
+				probe.peak = fabsf(v);
+			}
+			if (b == blocks - 1 && fabsf(v) > probe.tail_peak) {
+				probe.tail_peak = fabsf(v);
+			}
+			energy += (double)v * (double)v;
+		}
+	}
+	probe.rms = (float)sqrt(energy / (double)(blocks * 480));
+	probe.gain_reduction = rg_mixer_last_stats(mixer).gain_reduction;
+	rg_mixer_destroy(mixer);
+	return probe;
+}
+
+static bool sound_is_interface(rg_robot_sound sound)
+{
+	return sound == RG_ROBOT_SOUND_HIT || sound == RG_ROBOT_SOUND_MODE_SWITCH;
 }
 
 RG_TEST(test_audio_mixer_plays_every_sound)
 {
 	for (int sound = 0; sound < (int)RG_ROBOT_SOUND_COUNT; ++sound) {
-		rg_mixer *mixer = rg_mixer_create(48000, 32);
-		rg_robot_sound_event event;
-		float block[960];
-		float peak = 0.0f;
-		double energy = 0.0;
-		int frames = 0;
-		bool finite = true;
-		int block_index;
+		rg_robot_sound s = (rg_robot_sound)sound;
+		/* 1.5 s with the source a metre in front: long enough for the cannon tail. */
+		mix_probe near = probe_sound(s, 0.0f, 0.0f, 150);
 
-		RG_CHECK(mixer != NULL);
-		if (!mixer) {
-			continue;
-		}
-		listener_at_origin(mixer);
+		RG_CHECK(near.played);
+		RG_CHECK(near.finite);
+		RG_CHECK(near.peak > 0.0005f);
+		/* Never clips, so the limiter never has to rescue the sound design. */
+		RG_CHECK(near.peak < 1.0f);
+		RG_CHECK(near.gain_reduction < 0.0001f);
 
-		event.sound = (rg_robot_sound)sound;
-		event.position = rg_v3(0.0f, 0.0f, -1.0f);
-		event.gain = 0.8f;
-		event.pitch = 1.0f;
-		RG_CHECK(rg_robot_audio_play(mixer, &event) != RG_VOICE_NONE);
-
-		/* A second and a half: long enough for the cannon's tail. */
-		for (block_index = 0; block_index < 150; ++block_index) {
-			rg_mixer_render(mixer, block, 480);
-
-			for (int i = 0; i < 960; ++i) {
-				float v = block[i];
-
-				if (!(v == v) || v > 1.0e6f || v < -1.0e6f) {
-					finite = false;
-				}
-				if (fabsf(v) > peak) {
-					peak = fabsf(v);
-				}
-				energy += (double)v * (double)v;
-			}
-			frames += 480;
-		}
-
-		/* Every sound is audible, never clips the mix, and lands back at silence. */
-		RG_CHECK(finite);
-		RG_CHECK(peak > 0.0005f);
-		RG_CHECK(peak <= 1.0f);
-		RG_CHECK(energy > 0.0);
-		RG_CHECK(frames == 72000);
-
-		/* And it has stopped by the end: the tail of the longest sound is inside
-		   1.5 s, so the last block is silent. */
+		/* The bus split is the contract: an interface blip is heard from anywhere at
+		   a fixed level, and every sound in the world falls to silence beyond the
+		   mixer's 250 m range. Flipping either choice in the bridge fails here. */
 		{
-			float tail = 0.0f;
+			/* The listener stands 300 m to the side of the source: past the mixer's
+			   250 m range, so anything spatial is silent. */
+			mix_probe far_away = probe_sound(s, 300.0f, 0.0f, 40);
 
-			for (int i = 0; i < 960; ++i) {
-				if (fabsf(block[i]) > tail) {
-					tail = fabsf(block[i]);
-				}
+			RG_CHECK(far_away.played);
+			RG_CHECK(far_away.finite);
+			if (sound_is_interface(s)) {
+				mix_probe near_short = probe_sound(s, 0.0f, 0.0f, 40);
+
+				RG_CHECK(far_away.peak > 0.0005f);
+				/* Same level 300 m away as a metre away: distance does not touch it. */
+				RG_CHECK(fabsf(far_away.rms - near_short.rms) < 0.02f);
+			} else {
+				RG_CHECK(far_away.peak == 0.0f);
 			}
-			RG_CHECK(tail < 0.02f);
 		}
-		rg_mixer_destroy(mixer);
+
+		/* And it has stopped by the end of 1.5 s, so a repeated event never piles
+		   up on its own tail. */
+		RG_CHECK(near.tail_peak < 0.02f);
 	}
 }
 
 RG_TEST(test_audio_mixer_cannon_is_the_biggest_sound)
 {
-	float peak[RG_ROBOT_SOUND_COUNT];
+	float level[RG_ROBOT_SOUND_COUNT];
 
 	for (int sound = 0; sound < (int)RG_ROBOT_SOUND_COUNT; ++sound) {
-		rg_mixer *mixer = rg_mixer_create(48000, 32);
-		rg_robot_sound_event event;
-		float block[960];
-		float loudest = 0.0f;
-		double energy = 0.0;
+		mix_probe probe = probe_sound((rg_robot_sound)sound, 0.0f, 0.0f, 40);
 
-		mixer = mixer;
-		if (!mixer) {
-			RG_CHECK(false);
-			return;
-		}
-		listener_at_origin(mixer);
-		event.sound = (rg_robot_sound)sound;
-		event.position = rg_v3(0.0f, 0.0f, -1.0f);
-		event.gain = 1.0f;
-		event.pitch = 1.0f;
-		(void)rg_robot_audio_play(mixer, &event);
-
-		for (int i = 0; i < 40; ++i) {
-			rg_mixer_render(mixer, block, 480);
-			for (int f = 0; f < 960; ++f) {
-				if (fabsf(block[f]) > loudest) {
-					loudest = fabsf(block[f]);
-				}
-				energy += (double)block[f] * (double)block[f];
-			}
-		}
-		(void)loudest;
-		peak[sound] = (float)sqrt(energy / (40.0 * 960.0));
-		rg_mixer_destroy(mixer);
+		RG_CHECK(probe.played);
+		level[sound] = probe.rms;
 	}
 
 	/* The ordering that makes the weapons read as different things: the cannon is
-	   louder than either hand, and a servo step is quieter than a shot. */
-	RG_CHECK(peak[RG_ROBOT_SOUND_FIRE_CANNON] > peak[RG_ROBOT_SOUND_FIRE_PULSE]);
-	RG_CHECK(peak[RG_ROBOT_SOUND_FIRE_CANNON] > peak[RG_ROBOT_SOUND_FIRE_ARC]);
-	RG_CHECK(peak[RG_ROBOT_SOUND_FIRE_PULSE] > peak[RG_ROBOT_SOUND_STEP_L]);
+	   louder than either hand, and a servo step is clearly quieter than a shot. */
+	RG_CHECK(level[RG_ROBOT_SOUND_FIRE_CANNON] > level[RG_ROBOT_SOUND_FIRE_PULSE] * 1.15f);
+	RG_CHECK(level[RG_ROBOT_SOUND_FIRE_CANNON] > level[RG_ROBOT_SOUND_FIRE_ARC] * 1.15f);
+	RG_CHECK(level[RG_ROBOT_SOUND_FIRE_PULSE] > level[RG_ROBOT_SOUND_STEP_L] * 1.2f);
+	RG_CHECK(level[RG_ROBOT_SOUND_FIRE_PULSE] > level[RG_ROBOT_SOUND_STEP_R] * 1.2f);
 }

@@ -153,7 +153,7 @@ rg_synth_patch rg_robot_sound_patch(rg_robot_sound sound, float pitch)
 		patch.waveform = RG_WAVE_SAW;
 		patch.frequency = 190.0f;
 		patch.frequency_end = 110.0f;
-		patch.amplitude = 0.5f;
+		patch.amplitude = 0.42f;
 		patch.decay = 0.11f;
 		patch.release = 0.08f;
 		patch.duration = 0.2f;
@@ -183,7 +183,7 @@ rg_synth_patch rg_robot_sound_patch(rg_robot_sound sound, float pitch)
 		patch.waveform = RG_WAVE_SQUARE;
 		patch.frequency = 620.0f;
 		patch.frequency_end = 380.0f;
-		patch.amplitude = 0.4f;
+		patch.amplitude = 0.32f;
 		patch.decay = 0.045f;
 		patch.duration = 0.09f;
 		patch.filter_cutoff = 5200.0f;
@@ -208,12 +208,12 @@ rg_synth_patch rg_robot_sound_patch(rg_robot_sound sound, float pitch)
 		patch.waveform = RG_WAVE_NOISE;
 		patch.frequency = 70.0f;
 		patch.frequency_end = 38.0f;
-		patch.amplitude = 0.95f;
+		patch.amplitude = 0.98f;
 		patch.attack = 0.004f;
 		patch.decay = 0.35f;
 		patch.release = 0.5f;
 		patch.duration = 1.1f;
-		patch.filter_cutoff = 900.0f;
+		patch.filter_cutoff = 1300.0f;
 		patch.noise_mix = 0.65f;
 		patch.fm_ratio = 0.5f;
 		patch.fm_index = 0.8f;
