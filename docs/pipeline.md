@@ -91,6 +91,10 @@ merged pull request:
 - **A stacked pull request is never merged for you.** One whose base is not
   `main` is skipped by the enqueue job on purpose; retarget it to `main` once the
   pull request it was stacked on has landed.
+- **Keep a branch small and short-lived.** A pull request that lands within
+  minutes needs no update at all; one that sits for an hour collects a
+  `git merge origin/main` before it can land, because a merge commit is the only
+  way a conflict is resolved here.
 - **Re-push to retry.** If a pull request is `DIRTY` (a conflict with `main`),
   `git merge origin/main`, resolve it once, push; the gate runs again.
 
