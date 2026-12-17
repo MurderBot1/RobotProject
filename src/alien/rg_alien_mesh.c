@@ -18,6 +18,8 @@
 
 #include "rg_alien.h"
 
+static void rest_positions(const rg_alien_skeleton *skeleton, rg_vec3 *out);
+
 /* ---------------------------------------------------------------- skeleton -- */
 
 void rg_alien_skeleton_build(const rg_alien_genome *genome, rg_alien_skeleton *out)
@@ -48,6 +50,9 @@ void rg_alien_skeleton_build(const rg_alien_genome *genome, rg_alien_skeleton *o
 	uint32_t pairs;
 	uint32_t limb_index = 0;
 	uint32_t joint = 0;
+	/* Trunk rest positions while the limbs are placed: the full rest pose is
+	 * only resolved once every joint exists. */
+	rg_vec3 trunk_rest[RG_ALIEN_MAX_JOINTS];
 
 	memset(out, 0, sizeof(*out));
 	if (spine > 4) {
@@ -129,19 +134,13 @@ void rg_alien_skeleton_build(const rg_alien_genome *genome, rg_alien_skeleton *o
 
 	/* Limbs. Pairs run front to back, each anchored on the spine so a bending back
 	 * carries its legs with it. */
-	/* Rest positions so far, so a limb can hang from the trunk at hip height even
-	 * when the trunk is standing up. */
-	{
-		rg_vec3 accumulated[RG_ALIEN_MAX_JOINTS];
-
-		accumulated[0] = out->joints[0].offset;
-		for (uint32_t i = 1; i < joint; i++) {
-			accumulated[i] = rg_v3_add(accumulated[out->joints[i].parent],
-						   out->joints[i].offset);
-		}
-		for (uint32_t i = 0; i < joint; i++) {
-			out->joint_rest[i] = accumulated[i];
-		}
+	/* Trunk rest positions, so a limb can hang from the trunk at hip height even
+	 * when the trunk is standing up. Limbs, tail and wings are added later, so the
+	 * full rest pose is resolved once the whole skeleton exists. */
+	trunk_rest[0] = out->joints[0].offset;
+	for (uint32_t i = 1; i < joint; i++) {
+		trunk_rest[i] = rg_v3_add(trunk_rest[out->joints[i].parent],
+					  out->joints[i].offset);
 	}
 
 	pairs = genome->limbs / 2u;
@@ -175,6 +174,22 @@ void rg_alien_skeleton_build(const rg_alien_genome *genome, rg_alien_skeleton *o
 			rg_alien_joint *tip;
 			float splay;
 			float ratio = (float)pair / (float)(pairs > 1 ? pairs - 1 : 1);
+			/* The shoulder sits on the hull beside the joint the limb hangs from,
+			 * and the leg stands a little longer than that shoulder is high: the
+			 * knee keeps a bend, so the foot reaches the ground under it and still
+			 * has range to stride. A leg at exactly its own height is rigid, and a
+			 * shoulder hung on the hip line instead is a limb in mid-air. */
+			float shoulder_height = trunk_rest[anchor].y;
+			float leg = shoulder_height / RG_ALIEN_LIMB_STAND;
+
+			if (leg < limb_len) {
+				leg = limb_len;
+			}
+			if (leg < body_r * 0.9f) {
+				leg = body_r * 0.9f;
+			}
+			upper_len = leg * 0.52f;
+			lower_len = leg * 0.48f;
 
 			memset(limb, 0, sizeof(*limb));
 			limb->anchor = anchor;
@@ -187,19 +202,9 @@ void rg_alien_skeleton_build(const rg_alien_genome *genome, rg_alien_skeleton *o
 					? rg_lerp_f(0.35f, 0.95f, ratio)
 					: rg_lerp_f(0.10f, 0.30f, ratio);
 			limb->splay = sign * splay;
-			/* Hang the shoulder from the trunk's hip line, not from wherever the
-			 * tilted spine happens to be, or the legs cannot reach the ground;
-			 * and turn it out by the splay so a crawler walks wide. */
-			{
-				rg_vec3 anchor_rest = out->joint_rest[anchor];
-				rg_vec3 target = rg_v3(sign * (body_r * 0.78f + upper_len * 0.18f),
-						       hip, anchor_rest.z);
-				rg_quat splay_rotation =
-					rg_quat_axis_angle(rg_v3(0.0f, 1.0f, 0.0f), limb->splay);
-
-				limb->anchor_offset = rg_quat_rotate_vec3(
-					splay_rotation, rg_v3_sub(target, anchor_rest));
-			}
+			limb->anchor_offset = rg_quat_rotate_vec3(
+				rg_quat_axis_angle(rg_v3(0.0f, 1.0f, 0.0f), limb->splay),
+				rg_v3(sign * body_r * 0.78f, 0.0f, 0.0f));
 
 			/* Tripod alternation for six legs, trot for four, alternate for two. */
 			if (pairs == 3) {
@@ -319,6 +324,11 @@ void rg_alien_skeleton_build(const rg_alien_genome *genome, rg_alien_skeleton *o
 
 	out->joint_count = (uint8_t)joint;
 	out->stride_length = limb_len * 1.8f;
+
+	/* Every joint's rest position, limbs and all: the bounds below and the mesh
+	 * both read this, and a limb joint left out of it lands at the model origin
+	 * and hangs beside the creature instead of on it. */
+	rest_positions(out, out->joint_rest);
 
 	{
 		/* Bounds of the drawn creature, taken from the joint rest pose plus the

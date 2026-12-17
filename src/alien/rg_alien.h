@@ -34,6 +34,11 @@
 
 #define RG_ALIEN_MAX_JOINTS 48
 #define RG_ALIEN_MAX_LIMBS 8
+
+/* A leg stands at this fraction of full extension at rest: the IK clamps a
+ * target to 0.995 of the two bones, so a leg sized to exactly its own
+ * shoulder height has no margin left and no foot ever plants. */
+#define RG_ALIEN_LIMB_STAND 0.95f
 #define RG_ALIEN_MORPH_VARIANTS 8u
 #define RG_ALIEN_SPECIES_COUNT 7u
 #define RG_ALIEN_NO_JOINT 0xFFu
