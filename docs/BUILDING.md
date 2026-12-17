@@ -127,25 +127,51 @@ release as newer, which is what you want while testing the updater.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on every pull request (and on pushes to `main`):
+`.github/workflows/ci.yml` runs the same gate on three events:
 
-1. **build-test** — installs the pinned premake5 and MSYS2 GCC, generates the
-   makefiles, builds Debug and Release, checks that the version string is really
-   in the executable, then runs the test runner in both configurations and
-   requires the `0 failures` summary.
-2. **auto-merge** — runs only when `build-test` succeeded on a non-draft pull
-   request and the tests reported `passed=true`. It re-checks that the PR head is
-   still the commit the tests ran on, then merges with
-   `gh pr merge <n> --squash --match-head-commit <sha>`.
+| Event | What it is for |
+| --- | --- |
+| `pull_request` | builds and tests the pull request, then queues it when green |
+| `merge_group` | the queue re-runs the gate on the queued commits merged into current `main` |
+| `push` to `main` | the commit that actually landed |
+
+1. **build-test** (`Build and test (MinGW GCC)`, the required status check on
+   `main`) — installs the pinned premake5 and MSYS2 GCC, generates the makefiles,
+   builds Debug and Release, checks that the version string is really in the
+   executable, then runs the test runner in both configurations and requires the
+   `0 failures` summary.
+2. **queue** — runs only when `build-test` succeeded on a non-draft pull request
+   **whose base is `main`**, and enables auto-merge
+   (`gh pr merge <n> --auto --merge`). It merges nothing itself: on this
+   repository auto-merge means "enter the merge queue when the required checks
+   pass". A stacked pull request (base = another branch) is skipped on purpose;
+   its owner retargets it to `main` once the parent lands.
 
 Both jobs use `GITHUB_TOKEN` with `contents: write`, `pull-requests: write` and
 `actions: write`. No personal access tokens and no repository secrets are
 involved.
 
+### Branch protection and the merge queue
+
+`main` is protected by a ruleset (`main landing pipeline`) that requires the
+`Build and test (MinGW GCC)` check and a merge queue, and forbids deleting or
+force-pushing the branch. Consequences worth knowing:
+
+- `main` takes **merge commits only**. Squash and rebase merging are disabled at
+  the repository level, because a squash rewrites `main`'s tree and orphans every
+  branch based on the squashed commit — the branch has to be `rebase --onto`'d by
+  hand. A merge commit keeps every base reachable, so `git pull` is enough.
+- The queue validates a pull request against current `main`, and merges entries
+  one at a time, so two green pull requests cannot race each other into `main`.
+- `strict_required_status_checks_policy` is off: the queue is what guarantees
+  freshness, so a pull request does not need to be manually updated first.
+
+See [pipeline.md](pipeline.md) for the day-to-day workflow.
+
 ## Release pipeline
 
 `.github/workflows/release.yml` runs on pushes to `main` and on
-`workflow_dispatch` (with an optional `ref_sha` input). It:
+`workflow_dispatch` (manual re-release, with an optional `ref_sha` input). It:
 
 1. computes the next version from `releases/latest` (falling back to the newest
    `v*` tag) as `PATCH + 1`, and refuses to proceed if the result would not be
@@ -157,12 +183,12 @@ involved.
    resolves to it, attaching the executable as **`RobotGame.exe`** — a stable
    asset name the updater depends on.
 
-**Why the auto-merge job dispatches the release.** A merge performed with the
-`GITHUB_TOKEN` does not start further workflow runs (only `workflow_dispatch` and
-`repository_dispatch` bypass that). A merge to `main` made by a person triggers
-the `push` path normally, but an auto-merge would otherwise ship nothing — so
-`ci.yml` calls `gh workflow run release.yml --ref main -f ref_sha=<merge commit>`
-after merging. The `push` trigger stays in place for merges done by hand.
+**One release per merge.** A merge-queue merge is performed by GitHub itself, not
+by the Actions `GITHUB_TOKEN`, so it fires the `push` event and this workflow
+runs exactly once per landing — the dispatch that used to compensate for
+`GITHUB_TOKEN` merges is gone and there is no other automatic path. The
+concurrency group (`release`, never cancelled) plus the "must be newer than
+`releases/latest`" check mean two overlapping runs cannot both publish.
 
 ## Self-update
 
