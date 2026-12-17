@@ -48,6 +48,9 @@ jobs:
           # so CI builds with the UCRT64 toolchain. Both target Windows x64 with
           # MinGW GCC and both produce a statically linked executable.
           msystem: UCRT64
+          # mirror.msys2.org, the action's default, does not resolve from GitHub
+          # runners; repo.msys2.org serves the same packages.
+          mirror: https://repo.msys2.org/
           update: true
           install: mingw-w64-ucrt-x86-64-gcc mingw-w64-ucrt-x86-64-binutils make
 
