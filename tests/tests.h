@@ -53,6 +53,16 @@ void test_planet_sun_and_sky(void);
 void test_planet_weather_is_deterministic(void);
 void test_planet_sample_cost(void);
 
+void test_phys_body_step(void);
+void test_phys_raycast(void);
+void test_phys_character(void);
+void test_phys_suspension(void);
+void test_terrain_height(void);
+void test_mesh_primitive(void);
+void test_texture_gen(void);
+void test_texture_mips(void);
+void test_asset_cache(void);
+void test_asset_budget(void);
 void test_synth_oscillators(void);
 void test_synth_envelope(void);
 void test_mixer_sum(void);

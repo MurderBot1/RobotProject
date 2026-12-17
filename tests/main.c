@@ -57,6 +57,16 @@ int main(void)
 	RG_RUN(test_planet_sun_and_sky);
 	RG_RUN(test_planet_weather_is_deterministic);
 	RG_RUN(test_planet_sample_cost);
+	RG_RUN(test_phys_body_step);
+	RG_RUN(test_phys_raycast);
+	RG_RUN(test_phys_character);
+	RG_RUN(test_phys_suspension);
+	RG_RUN(test_terrain_height);
+	RG_RUN(test_mesh_primitive);
+	RG_RUN(test_texture_gen);
+	RG_RUN(test_texture_mips);
+	RG_RUN(test_asset_cache);
+	RG_RUN(test_asset_budget);
 	RG_RUN(test_synth_oscillators);
 	RG_RUN(test_synth_envelope);
 	RG_RUN(test_mixer_sum);
