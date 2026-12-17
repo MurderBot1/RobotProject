@@ -16,13 +16,13 @@ static const rg_demo_sky sunrise_sky = {
 	.turbidity = 2.4f,
 	.cloud_coverage = 0.30f,
 	.exposure = 1.55f,
-	.fog_density = 0.0024f,
+	.fog_density = 0.0030f,
 };
 
 static void sunrise_frame(rg_gfx_frame *frame)
 {
 	rg_demo_scene_sky(frame, &sunrise_sky);
-	rg_demo_scene_aim_ridge(frame, -40.0f, 20.0f, 220.0f, 2.4f, 250.0f, -4.0f, 68.0f);
+	rg_demo_scene_aim(frame, rg_v3(-120.0f, 2.2f, -60.0f), rg_v3(30.0f, 8.0f, -50.0f), 60.0f);
 }
 
 RG_DEMO_SCENE(sunrise) = {

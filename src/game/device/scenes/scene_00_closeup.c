@@ -22,7 +22,7 @@ static const rg_demo_sky closeup_sky = {
 static void closeup_frame(rg_gfx_frame *frame)
 {
 	rg_demo_scene_sky(frame, &closeup_sky);
-	rg_demo_scene_aim(frame, rg_v3(0.0f, 12.0f, 30.0f), rg_v3(0.0f, 6.0f, 0.0f), 68.0f);
+	rg_demo_scene_aim(frame, rg_v3(2.0f, 6.0f, 26.0f), rg_v3(0.0f, 1.5f, 4.0f), 55.0f);
 }
 
 RG_DEMO_SCENE(closeup) = {

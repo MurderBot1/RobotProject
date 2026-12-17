@@ -354,6 +354,23 @@ bool rg_demo_scene_add_map(rg_gfx_frame *frame)
 	return true;
 }
 
+static void build_aliens(rg_game *game);
+static void spawn_drone_showcase(rg_game *game);
+
+void rg_demo_spawn_aliens(void)
+{
+	if (g_demo && g_demo->materials_ready) {
+		build_aliens(g_demo);
+	}
+}
+
+void rg_demo_spawn_drone(void)
+{
+	if (g_demo && g_demo->materials_ready) {
+		spawn_drone_showcase(g_demo);
+	}
+}
+
 void rg_demo_scene_sky(rg_gfx_frame *frame, const rg_demo_sky *sky)
 {
 	rg_gfx_frame_params *params;
@@ -839,10 +856,13 @@ static void build_materials(rg_game *game)
 	desc.albedo_tint = rg_v4(1.0f, 1.0f, 1.0f, 1.0f);
 	/* World UVs are metres over eight, so scale 1 gives an eight metre tile. At 16
 	   the tile is half a metre and resolves to the top mip: flat mush. */
-	desc.uv_scale = rg_v2(1.0f, 1.0f);
+	desc.uv_scale = rg_v2(2.0f, 2.0f);
 	desc.roughness = 1.0f;
 	desc.metallic = 0.0f;
-	desc.normal_strength = 1.0f;
+	/* The generated normal map carries detail down to a few millimetres; at full
+	   strength over an eight metre tile that aliases into hard shards, so the
+	   terrain keeps the albedo detail and a gentle normal. */
+	desc.normal_strength = 0.35f;
 	desc.opacity = 1.0f;
 	desc.casts_shadow = 1;
 	desc.receives_shadow = 1;
@@ -1237,9 +1257,12 @@ static void demo_tick(void *context, double dt)
 static void base_frame_params(rg_gfx_frame_params *params)
 {
 	params->cascade_split_lambda = 0.88f;
-	params->shadow_distance = 260.0f;
-	params->shadow_depth_bias = 0.0025f;
-	params->shadow_normal_bias = 4.0f;
+	/* 260 m over a 2048 map is 13 cm a texel at best and worse in the outer
+	   cascades: at that size the terrain self-shadows into hard triangular shards.
+	   Tight cascades and no far shadows read better than shadow noise. */
+	params->shadow_distance = 90.0f;
+	params->shadow_depth_bias = 0.02f;
+	params->shadow_normal_bias = 12.0f;
 	params->ssao_radius = 1.1f;
 	params->ssao_intensity = 1.15f;
 	params->bloom_intensity = 0.075f;
@@ -1401,8 +1424,6 @@ static bool demo_render_frame(rg_game *game, double frame_seconds)
 			uint32_t i;
 
 			build_materials(game);
-			build_aliens(game);
-			spawn_drone_showcase(game);
 			for (i = 0; i < game->chunk_count; i++) {
 				game->chunks[i].mesh =
 					(rg_mesh)rg_assets_mesh(game->assets, game->chunks[i].asset);

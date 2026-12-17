@@ -15,13 +15,13 @@ static const rg_demo_sky dusk_sky = {
 	.turbidity = 3.0f,
 	.cloud_coverage = 0.42f,
 	.exposure = 1.75f,
-	.fog_density = 0.0021f,
+	.fog_density = 0.0028f,
 };
 
 static void dusk_frame(rg_gfx_frame *frame)
 {
 	rg_demo_scene_sky(frame, &dusk_sky);
-	rg_demo_scene_aim_ridge(frame, 20.0f, 110.0f, 230.0f, 2.2f, 200.0f, -3.0f, 68.0f);
+	rg_demo_scene_aim(frame, rg_v3(40.0f, 2.2f, 130.0f), rg_v3(-90.0f, 6.0f, -10.0f), 60.0f);
 	rg_demo_scene_add_map(frame);
 }
 

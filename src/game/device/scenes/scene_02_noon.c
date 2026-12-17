@@ -15,13 +15,13 @@ static const rg_demo_sky noon_sky = {
 	.turbidity = 1.8f,
 	.cloud_coverage = 0.22f,
 	.exposure = 1.15f,
-	.fog_density = 0.0014f,
+	.fog_density = 0.0020f,
 };
 
 static void noon_frame(rg_gfx_frame *frame)
 {
 	rg_demo_scene_sky(frame, &noon_sky);
-	rg_demo_scene_aim_ridge(frame, 70.0f, -60.0f, 200.0f, 3.0f, 40.0f, -10.0f, 68.0f);
+	rg_demo_scene_aim(frame, rg_v3(0.0f, 3.0f, 40.0f), rg_v3(120.0f, 10.0f, -20.0f), 60.0f);
 }
 
 RG_DEMO_SCENE(noon) = {

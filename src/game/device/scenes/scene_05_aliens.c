@@ -29,5 +29,5 @@ RG_DEMO_SCENE(aliens) = {
 	.name = "scene-04-aliens",
 	.frame = aliens_frame,
 	.draw = NULL,
-	.reset = NULL,
+	.reset = rg_demo_spawn_aliens,
 };
