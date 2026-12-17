@@ -34,7 +34,7 @@
 #define RG_DRONE_ROTOR_COUNT 4
 #define RG_DRONE_CAMERA_COUNT 4
 #define RG_DRONE_MAX_CONTACTS 16
-#define RG_DRONE_MAX_PARTS 64
+#define RG_DRONE_MAX_PARTS 192
 #define RG_DRONE_GRAVITY 9.80665f
 
 /* Module presence, as a mask so the four required states are the four values. */
@@ -173,6 +173,11 @@ typedef struct {
 	float altitude_integral;/* altitude-assist integrator state */
 	float heading;		/* rad, current airframe yaw, for the yaw stick loop */
 	float heading_target;	/* rad, integrated from the yaw stick */
+	/* Battery charge, 1 at launch. Power is deliberately not modelled: nothing in
+	   this module drains it and no behaviour reads it. It exists so a future
+	   return-to-base has one field to read, and rg_drone_charge_drain is the single
+	   place a drain policy would be written. */
+	float charge;
 } rg_drone_state;
 
 typedef struct {
@@ -286,14 +291,21 @@ typedef enum {
 	RG_DRONE_PART_CAPSULE
 } rg_drone_part_kind;
 
+/* Material slots, so the renderer binds a different generated material to each and
+   the machine does not read as one grey object: painted shell, painted accent,
+   anodised structure, bare machined alloy, carbon, glass, gunmetal, rubber and an
+   emissive indicator. */
 enum {
 	RG_DRONE_MATERIAL_HULL = 0,
-	RG_DRONE_MATERIAL_ARM = 1,
-	RG_DRONE_MATERIAL_ROTOR = 2,
-	RG_DRONE_MATERIAL_LENS = 3,
-	RG_DRONE_MATERIAL_TURRET = 4,
-	RG_DRONE_MATERIAL_GLOW = 5,
-	RG_DRONE_MATERIAL_COUNT = 6
+	RG_DRONE_MATERIAL_PAINT = 1,
+	RG_DRONE_MATERIAL_ARM = 2,
+	RG_DRONE_MATERIAL_ALLOY = 3,
+	RG_DRONE_MATERIAL_ROTOR = 4,
+	RG_DRONE_MATERIAL_LENS = 5,
+	RG_DRONE_MATERIAL_TURRET = 6,
+	RG_DRONE_MATERIAL_RUBBER = 7,
+	RG_DRONE_MATERIAL_GLOW = 8,
+	RG_DRONE_MATERIAL_COUNT = 9
 };
 
 /* One primitive of the drone. The generator turns these into vertices; the module
@@ -371,6 +383,11 @@ void rg_drone_step(rg_drone *drone, const rg_drone_input *input, float dt);
    second before the next evaluation. Anything that only reads the forces will see
    a machine that never spools up. */
 void rg_drone_forces_eval(const rg_drone *drone, const rg_drone_input *input, rg_drone_forces *out);
+
+/* The only hook a power model would need. Subtracts from the charge and clamps at
+   zero, and nothing in this module calls it: the game does not have a power loop,
+   and adding one is a design decision, not a constant. */
+void rg_drone_charge_drain(rg_drone *drone, float amount);
 
 /* Wind the drone is flying through. Set once per frame from the world. */
 void rg_drone_set_wind(rg_drone *drone, rg_vec3 wind);
