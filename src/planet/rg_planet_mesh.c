@@ -154,6 +154,26 @@ static void pack_biome_weights(const float *weights, uint8_t *out)
 
 		out[0] = (uint8_t)(corrected > 255 ? 255 : (corrected < 0 ? 0 : corrected));
 	}
+
+	/* The correction can push the largest weight below the one behind it when two
+	   biomes are near-equal, which breaks the descending contract the shader reads.
+	   Two elements, one pass each -- the array is four long. */
+	{
+		uint32_t i;
+
+		for (i = 0; i < 3u; i++) {
+			uint32_t j;
+
+			for (j = 0; j + 1u < 4u - i; j++) {
+				if (out[j] < out[j + 1u]) {
+					uint8_t swap = out[j];
+
+					out[j] = out[j + 1u];
+					out[j + 1u] = swap;
+				}
+			}
+		}
+	}
 }
 
 /* uv is the world position in metres, so detail textures tile continuously across

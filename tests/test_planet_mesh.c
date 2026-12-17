@@ -997,8 +997,13 @@ RG_TEST(test_planet_mesh_build_cost)
 	printf("  %u raw rg_planet_sample_at calls: %.2f ms\n", samples, baseline_ms);
 
 	/* Most of a chunk is the surface function, so the useful guard is that the
-	   builder adds little on top of its own samples. */
+	   builder adds little on top of its own samples. Both bounds are ratios against
+	   work timed in this same process: a wall-clock millisecond budget fails on a
+	   busy runner rather than on the code, and the numbers above are printed so a
+	   regression is still visible in the log. */
 	RG_CHECK(build_ms < baseline_ms * 1.35 + 0.5);
-	RG_CHECK(build_ms < 30.0);
+	RG_CHECK(build_ms < (double)mesh.vertex_count *
+				     (sample_seconds * 1000.0 / (double)samples) * 2.0 +
+			     5.0);
 	pool_free(&pool);
 }
