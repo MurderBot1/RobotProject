@@ -67,40 +67,35 @@ static void silence_slot(rg_drone_voices *rig, rg_drone_voice_slot *slot)
 		rg_mixer_stop(rig->mixer, slot->voice);
 	}
 	slot->voice = RG_VOICE_NONE;
-	slot->level = 0;
+	slot->level = 0.0f;
 }
 
 static void start_voice(rg_drone_voices *rig, rg_drone_voice_slot *slot,
-			const rg_drone_audio *params, int level)
+			const rg_drone_audio *params)
 {
 	rg_synth_patch patch;
-	float level_norm = (float)level / (float)RG_DRONE_VOICES_LEVELS;
 
-	slot->level = level;
 	slot->voice = RG_VOICE_NONE;
 	if (!rig->mixer) {
 		return;
 	}
 
-	patch = rg_synth_patch_thruster(level_norm);
+	/* The patch is authored once, at full thrust, and the per-tick level control does
+	   the rest: a voice whose patch amplitude changed would need a restart, which is
+	   exactly what the continuous control exists to avoid. */
+	patch = rg_synth_patch_thruster(1.0f);
 	/* The rotor's own fundamental and roughness carry the pitch and the grit; the
 	   thruster preset supplies the envelope, the bed of noise and the wobble. */
 	patch.frequency = rg_clamp_f(params->fundamental, 30.0f, 400.0f);
 	patch.frequency_end = patch.frequency;
-	/* Stays inside the amplitude rg_synth_patch_thruster itself uses (0.3), so the
-	   drone sits in the mix the way the audio thread tuned its thruster: the rig
-	   supplies pitch and grit, not loudness. */
-	patch.amplitude = 0.3f * level_norm * (0.6f + 0.4f * rg_clamp01(params->amplitude));
 	patch.noise_mix = rg_clamp01(0.25f + 0.6f * params->roughness);
 	patch.filter_cutoff = patch.filter_cutoff * (1.0f + 0.5f * params->roughness);
 
 	slot->voice = rg_mixer_play(rig->mixer, &patch, rig->bus, params->position, true);
 	if (slot->voice == RG_VOICE_NONE) {
-		/* A mixer with no voices to give: forget the level so the next update asks
-		   again instead of believing this level is already sounding. */
-		slot->level = 0;
 		return;
 	}
+	rg_mixer_set_voice(rig->mixer, slot->voice, 0.0f, 1.0f);
 	rg_mixer_move_voice(rig->mixer, slot->voice, params->position, params->velocity);
 	rig->starts += 1u;
 }
@@ -109,7 +104,6 @@ void rg_drone_voices_update(rg_drone_voices *rig, const rg_drone *drone)
 {
 	rg_drone_audio params;
 	rg_drone_voice_slot *slot;
-	int level;
 
 	if (!drone) {
 		return;
@@ -128,23 +122,27 @@ void rg_drone_voices_update(rg_drone_voices *rig, const rg_drone *drone)
 	}
 
 	rg_drone_audio_params(drone, &params);
-	level = rg_drone_voice_level(params.rotor_mean);
 
-	if (level == 0) {
+	/* Silent rotors: release the voice rather than holding an inaudible one. */
+	if (!(params.rotor_mean > RG_DRONE_VOICES_SILENT)) {
 		silence_slot(rig, slot);
 		return;
 	}
 
-	if (level != slot->level) {
-		if (slot->voice != RG_VOICE_NONE && rig->mixer) {
-			/* Stop runs the release envelope while the replacement attacks. */
-			rg_mixer_stop(rig->mixer, slot->voice);
-			slot->voice = RG_VOICE_NONE;
+	if (slot->voice == RG_VOICE_NONE) {
+		start_voice(rig, slot, &params);
+		if (slot->voice == RG_VOICE_NONE) {
+			return;
 		}
-		start_voice(rig, slot, &params, level);
-	} else if (rig->mixer && slot->voice != RG_VOICE_NONE) {
-		rg_mixer_move_voice(rig->mixer, slot->voice, params.position, params.velocity);
 	}
+
+	/* Continuous control: level tracks thrust, pitch tracks the rotor's fundamental.
+	   The mixer ramps both over 20 ms inside the block, so a spin-up is a swell
+	   rather than a staircase of eight retriggered voices. */
+	slot->level = params.amplitude;
+	rg_mixer_set_voice(rig->mixer, slot->voice, params.amplitude * params.amplitude,
+			   params.fundamental / RG_DRONE_VOICES_BASE_HZ);
+	rg_mixer_move_voice(rig->mixer, slot->voice, params.position, params.velocity);
 }
 
 uint32_t rg_drone_voices_tracking(const rg_drone_voices *rig)

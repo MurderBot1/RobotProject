@@ -220,15 +220,20 @@ void test_drone_audio_gets_quieter_with_distance(void)
 	rg_mixer_destroy(mixer);
 }
 
-void test_drone_audio_restarts_only_on_a_level_change(void)
+/* The rig used to quantise the rotor level into eight buckets and start a new voice
+   each time the bucket changed. It now holds one voice per drone and modulates it
+   through rg_mixer_set_voice, so what used to be "exactly one restart per bucket" is
+   now "exactly one voice, held, rising smoothly with the rotors". */
+void test_drone_audio_holds_one_voice_while_spinning_up(void)
 {
 	rg_drone drone;
 	rg_drone_config config = rg_drone_config_default();
 	rg_drone_voices rig;
 	rg_mixer *mixer = rg_mixer_create(RG_DRONE_TEST_RATE, 16);
-	uint32_t starts;
-	uint32_t previous_level = 0;
-	uint32_t max_voices = 0;
+	float first_rms = 0.0f;
+	float last_rms = 0.0f;
+	float previous_level = 0.0f;
+	uint32_t level_drops = 0;
 	int step;
 
 	RG_CHECK(mixer != NULL);
@@ -239,31 +244,35 @@ void test_drone_audio_restarts_only_on_a_level_change(void)
 
 	rg_drone_voices_init(&rig, mixer, RG_BUS_SFX);
 
-	for (step = 0; step <= 200; ++step) {
-		float throttle = (float)step / 200.0f;
-		int level;
+	/* Start above the silent threshold: below it the rig is correctly silent. */
+	for (step = 0; step <= 60; ++step) {
+		const float throttle = 0.06f + 0.94f * (float)step / 60.0f;
+		float rms;
 
 		drone_test_rotors(&drone, throttle);
-		level = rg_drone_voice_level(throttle);
-
-		starts = rig.starts;
-		drone_test_render(mixer, 1);
 		rg_drone_voices_update(&rig, &drone);
+		rms = drone_test_render(mixer, 2);
 
-		/* A bucket that holds still costs nothing: no restart, no new voice. */
-		RG_CHECK_INT(rig.starts, (level > 0 && level != (int)previous_level)
-						 ? starts + 1u
-						 : starts);
-		previous_level = (uint32_t)level;
-		max_voices = max_voices > rg_mixer_active_voices(mixer)
-				     ? max_voices
-				     : rg_mixer_active_voices(mixer);
+		/* One voice, held, for the whole spin-up: no retriggering at all. */
+		RG_CHECK_INT((int)rig.starts, 1);
+
+		/* The level asked of the voice tracks thrust without stepping backwards. */
+		if (rig.slots[0].level + 1e-6f < previous_level) {
+			level_drops++;
+		}
+		previous_level = rig.slots[0].level;
+
+		if (step == 1) {
+			first_rms = rms;
+		}
+		last_rms = rms;
 	}
 
-	/* Spinning up covers every bucket, and the old voice is always released, so
-	   the mixer never holds more than the outgoing and the incoming voice. */
-	RG_CHECK_INT((int)rig.starts, RG_DRONE_VOICES_LEVELS);
-	RG_CHECK_INT((int)max_voices, 2);
+	/* A real swell: the rotor sound at full throttle is clearly louder than at the
+	   bottom of the usable range, and the level never went backwards on the way. */
+	RG_CHECK(first_rms > 1e-5f);
+	RG_CHECK(last_rms > first_rms * 2.0f);
+	RG_CHECK_INT((int)level_drops, 0);
 
 	/* Rotors stopped: the voice is released and the mixer goes quiet. */
 	drone_test_rotors(&drone, 0.0f);
