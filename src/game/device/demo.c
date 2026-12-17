@@ -1273,6 +1273,110 @@ static void base_frame_params(rg_gfx_frame_params *params)
 	params->fog_density = 0.0011f;
 }
 
+/* A scene switch has to remove what the outgoing scene spawned. Ownership is
+   recorded once, before the very first scene reset: whatever the demo owns by then
+   - the player, the scenery, the rocks, the lights - is the baseline, and anything
+   appearing in the world after that came from a scene. Sweeping against a snapshot
+   cannot delete the demo's own entities, and nothing has to guess which helper
+   spawned what, so a helper shared between two scenes still behaves. */
+#define DEMO_BASELINE_CAPACITY 512u
+
+static rg_entity g_demo_baseline[DEMO_BASELINE_CAPACITY];
+static uint32_t g_demo_baseline_count;
+static bool g_demo_baseline_taken;
+
+static void demo_scene_stores(rg_game *game, rg_component_type *out, uint32_t *count)
+{
+	out[0] = rg_scene_renderable_type(game->scene);
+	out[1] = rg_scene_identity_type(game->scene);
+	out[2] = rg_scene_light_type(game->scene);
+	out[3] = rg_scene_camera_type(game->scene);
+	out[4] = rg_scene_motion_type(game->scene);
+	*count = 5u;
+}
+
+static bool demo_entity_is_baseline(rg_entity entity)
+{
+	uint32_t i;
+
+	for (i = 0; i < g_demo_baseline_count; i++) {
+		if (g_demo_baseline[i] == entity) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void demo_record_baseline(rg_game *game)
+{
+	rg_component_type stores[5];
+	uint32_t store_count;
+	uint32_t s;
+
+	demo_scene_stores(game, stores, &store_count);
+	g_demo_baseline_count = 0;
+	for (s = 0; s < store_count; s++) {
+		rg_component_view view = rg_scene_view(game->scene, stores[s]);
+		uint32_t i;
+
+		for (i = 0; i < view.count; i++) {
+			rg_entity entity = view.entities[i];
+
+			if (g_demo_baseline_count < DEMO_BASELINE_CAPACITY &&
+			    !demo_entity_is_baseline(entity)) {
+				g_demo_baseline[g_demo_baseline_count++] = entity;
+			}
+		}
+	}
+	g_demo_baseline_taken = true;
+	rg_diag_log("demo: scene baseline is %u entities", g_demo_baseline_count);
+}
+
+static void demo_sweep_scene_content(rg_game *game)
+{
+	rg_component_type stores[5];
+	uint32_t store_count;
+	uint32_t destroyed = 0;
+	uint32_t s;
+
+	if (!g_demo_baseline_taken) {
+		return;
+	}
+	demo_scene_stores(game, stores, &store_count);
+	for (s = 0; s < store_count; s++) {
+		rg_component_view view = rg_scene_view(game->scene, stores[s]);
+		uint32_t i;
+
+		for (i = 0; i < view.count; i++) {
+			rg_entity entity = view.entities[i];
+
+			if (!demo_entity_is_baseline(entity) && rg_scene_alive(game->scene, entity)) {
+				rg_scene_destroy(game->scene, entity);
+				destroyed++;
+			}
+		}
+	}
+	rg_scene_flush_destroys(game->scene);
+	if (destroyed > 0) {
+		rg_diag_log("demo: swept %u entities the previous scene left", destroyed);
+	}
+}
+
+/* The one reset path, so the baseline is recorded at a single known-good moment
+   and no call site can drift from the sweep. */
+static void demo_scene_reset(rg_game *game)
+{
+	if (game->scene_desc == NULL || game->scene_desc->reset == NULL) {
+		return;
+	}
+	if (!g_demo_baseline_taken) {
+		demo_record_baseline(game);
+	}
+	demo_sweep_scene_content(game);
+	game->scene_desc->reset();
+	game->scene_content_built = true;
+}
+
 /* Selects a scene by index: its content is rebuilt now if the assets are
    already resident, and its camera is applied on the next frame through its
    frame hook, which sees the real render target size. */
@@ -1285,8 +1389,7 @@ static void select_scene(rg_game *game, uint32_t index)
 	game->scene_desc = rg_demo_scenes[index];
 	game->scene_content_built = false;
 	if (game->scene_desc && game->scene_desc->reset && game->materials_ready) {
-		game->scene_desc->reset();
-		game->scene_content_built = true;
+		demo_scene_reset(game);
 	}
 	rg_diag_log("demo: scene %u is '%s'", index, game->scene_desc ? game->scene_desc->name : "?");
 }
@@ -1455,8 +1558,7 @@ static bool demo_render_frame(rg_game *game, double frame_seconds)
 	/* A scene selected before its assets were ready builds its content here. */
 	if (game->materials_ready && !game->scene_content_built && game->scene_desc &&
 	    game->scene_desc->reset) {
-		game->scene_desc->reset();
-		game->scene_content_built = true;
+		demo_scene_reset(game);
 	}
 
 	/* Chunk meshes appear as their jobs finish. */
