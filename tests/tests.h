@@ -4,6 +4,21 @@
 /* Every test case is a void function registered in main.c. Headless only: no
    test may create a window, a device or an audio endpoint. */
 
+void test_rover_rests_without_jitter(void);
+void test_rover_ride_height_matches_static_load(void);
+void test_rover_friction_curve_peaks_and_decays(void);
+void test_rover_surface_ordering_and_slope(void);
+void test_rover_combined_force_respects_friction_circle(void);
+void test_rover_climbs_rock_slope(void);
+void test_rover_stalls_on_dust_slope(void);
+void test_rover_shifts_load_on_a_slope(void);
+void test_rover_transfers_weight_under_braking(void);
+void test_rover_does_not_sink_or_fly(void);
+void test_rover_absorbs_a_drop(void);
+void test_rover_spins_a_wheel_in_the_air(void);
+void test_rover_is_deterministic(void);
+void test_rover_cameras(void);
+
 void test_version_parses_release_tags(void);
 void test_version_rejects_malformed_text(void);
 void test_version_compares_and_orders(void);

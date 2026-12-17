@@ -8,6 +8,21 @@ rg_test_state rg_tests = { 0, 0, "", 0 };
 
 int main(void)
 {
+	RG_RUN(test_rover_rests_without_jitter);
+	RG_RUN(test_rover_ride_height_matches_static_load);
+	RG_RUN(test_rover_friction_curve_peaks_and_decays);
+	RG_RUN(test_rover_surface_ordering_and_slope);
+	RG_RUN(test_rover_combined_force_respects_friction_circle);
+	RG_RUN(test_rover_climbs_rock_slope);
+	RG_RUN(test_rover_stalls_on_dust_slope);
+	RG_RUN(test_rover_shifts_load_on_a_slope);
+	RG_RUN(test_rover_transfers_weight_under_braking);
+	RG_RUN(test_rover_does_not_sink_or_fly);
+	RG_RUN(test_rover_absorbs_a_drop);
+	RG_RUN(test_rover_spins_a_wheel_in_the_air);
+	RG_RUN(test_rover_is_deterministic);
+	RG_RUN(test_rover_cameras);
+
 	RG_RUN(test_version_parses_release_tags);
 	RG_RUN(test_version_rejects_malformed_text);
 	RG_RUN(test_version_compares_and_orders);
