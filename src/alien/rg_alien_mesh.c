@@ -50,6 +50,9 @@ void rg_alien_skeleton_build(const rg_alien_genome *genome, rg_alien_skeleton *o
 	uint32_t pairs;
 	uint32_t limb_index = 0;
 	uint32_t joint = 0;
+	/* Trunk rest positions while the limbs are placed: the full rest pose is
+	 * only resolved once every joint exists. */
+	rg_vec3 trunk_rest[RG_ALIEN_MAX_JOINTS];
 
 	memset(out, 0, sizeof(*out));
 	if (spine > 4) {
@@ -134,14 +137,10 @@ void rg_alien_skeleton_build(const rg_alien_genome *genome, rg_alien_skeleton *o
 	/* Trunk rest positions, so a limb can hang from the trunk at hip height even
 	 * when the trunk is standing up. Limbs, tail and wings are added later, so the
 	 * full rest pose is resolved once the whole skeleton exists. */
-	{
-		rg_vec3 accumulated[RG_ALIEN_MAX_JOINTS];
-
-		accumulated[0] = out->joints[0].offset;
-		for (uint32_t i = 1; i < joint; i++) {
-			accumulated[i] = rg_v3_add(accumulated[out->joints[i].parent],
-						   out->joints[i].offset);
-		}
+	trunk_rest[0] = out->joints[0].offset;
+	for (uint32_t i = 1; i < joint; i++) {
+		trunk_rest[i] = rg_v3_add(trunk_rest[out->joints[i].parent],
+					  out->joints[i].offset);
 	}
 
 	pairs = genome->limbs / 2u;
@@ -176,12 +175,16 @@ void rg_alien_skeleton_build(const rg_alien_genome *genome, rg_alien_skeleton *o
 			float splay;
 			float ratio = (float)pair / (float)(pairs > 1 ? pairs - 1 : 1);
 			/* The shoulder sits on the hull beside the joint the limb hangs from,
-			 * and the leg is then as long as that shoulder is high: the foot lands
-			 * on the ground by construction, and the limb starts on the body
-			 * instead of well out in the air beside it. */
-			float shoulder_height = out->joint_rest[anchor].y;
-			float leg = limb_len > shoulder_height ? limb_len : shoulder_height;
+			 * and the leg stands a little longer than that shoulder is high: the
+			 * knee keeps a bend, so the foot reaches the ground under it and still
+			 * has range to stride. A leg at exactly its own height is rigid, and a
+			 * shoulder hung on the hip line instead is a limb in mid-air. */
+			float shoulder_height = trunk_rest[anchor].y;
+			float leg = shoulder_height / RG_ALIEN_LIMB_STAND;
 
+			if (leg < limb_len) {
+				leg = limb_len;
+			}
 			if (leg < body_r * 0.9f) {
 				leg = body_r * 0.9f;
 			}
