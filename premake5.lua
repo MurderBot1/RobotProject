@@ -92,9 +92,15 @@ local function is_device_source(p)
 		or p:match("^src/audio/rg_device%.[ch]$") ~= nil
 end
 
+-- Tools grow their own console target below, one per file: each has a main(), and
+-- a main() inside the shared library is a trap for whoever links it next.
+local tool_sources = sorted(os.matchfiles("src/tools/*.c"))
+
 local core_sources, device_sources, exe_sources = {}, {}, {}
 for _, p in ipairs(all_sources) do
-	if p:match("^src/win32/") then
+	if p:match("^src/tools/") then
+		-- built by the per-tool targets at the bottom of this file
+	elseif p:match("^src/win32/") then
 		exe_sources[#exe_sources + 1] = p
 	elseif is_device_source(p) then
 		device_sources[#device_sources + 1] = p
@@ -375,6 +381,20 @@ project "RobotGame"
 	targetname "RobotGame"
 	targetdir "bin/%{cfg.buildcfg}"
 	objdir "build/obj/%{prj.name}/%{cfg.buildcfg}"
+
+-- One console target per tool under src/tools: a headless way to look at a system
+-- that has no window, built only from the shared library and nothing else.
+for _, tool in ipairs(tool_sources) do
+	project(path.getbasename(tool))
+		kind "ConsoleApp"
+		files { tool }
+		includedirs(include_paths)
+		links { "rgcore", "m" }
+		warnings "Extra"
+		buildoptions { "-Wshadow" }
+		targetdir "bin/%{cfg.buildcfg}"
+		objdir "build/obj/%{prj.name}/%{cfg.buildcfg}"
+end
 
 project "rgtests"
 	kind "ConsoleApp"

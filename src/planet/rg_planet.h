@@ -258,11 +258,12 @@ typedef struct {
 
 /* The planet. Pure.
 
-   Cost matters: a sample is three relief evaluations (~2 us) because the normal is
-   a difference of the same relief. Anything sampling thousands of points -- chunk
-   meshes, shadow rays, bulk physics queries -- can use `rg_planet_height` (one
-   evaluation) plus `rg_planet_climate_at` (two noise fields, no relief), which is
-   the same climate for a third of the cost. */
+   Cost matters: a full sample costs five relief evaluations because the normal is
+   a central difference of the same relief (~5 us), while a height alone is one
+   (~0.9 us). Anything sampling thousands of points -- chunk meshes, shadow rays,
+   bulk physics queries -- should use `rg_planet_height` plus
+   `rg_planet_climate_at`, which is the same climate for the cost of two noise
+   fields instead of five relief evaluations. */
 void rg_planet_sample_at(const rg_planet_def *def, float x, float z, rg_planet_sample *out);
 
 /* Climate without relief: temperature, moisture, biome weights, the dominant
@@ -300,12 +301,18 @@ bool rg_planet_find_landing(const rg_planet_def *def, uint32_t salt, rg_vec3 *ou
 /* Sky and weather                                                           */
 /* ------------------------------------------------------------------------- */
 
+/* Weather kinds. Which ones a planet can produce, and how often, comes from the
+   seed, the archetype and the biome underfoot: a dust storm needs dust to lift, a
+   snow squall needs cold ground, an ash fall needs a volcano. */
 typedef enum {
 	RG_WEATHER_CLEAR = 0,
-	RG_WEATHER_HAZE,
-	RG_WEATHER_DUST,
-	RG_WEATHER_STORM,
-	RG_WEATHER_RAIN,
+	RG_WEATHER_HAZE,      /* still air, suspended dust, long light */
+	RG_WEATHER_DUST,      /* driving dust: visibility down, grit in everything */
+	RG_WEATHER_STORM,     /* the electrical kind: wind, rain, thunder */
+	RG_WEATHER_RAIN,      /* steady rain, ground wetness climbs */
+	RG_WEATHER_ASH,       /* volcanic fall: dark, acrid, settles */
+	RG_WEATHER_SNOW,      /* driven snow, cold */
+	RG_WEATHER_FOG,       /* a ground fog bank: no wind, no distance */
 	RG_WEATHER_KIND_COUNT
 } rg_planet_weather_kind;
 
@@ -317,9 +324,11 @@ typedef struct {
 	float visibility;     /* metres */
 	float dust;           /* 0..1 suspended dust */
 	float precipitation;  /* 0..1 */
-	float lightning;      /* per-second chance, 0..1 */
+	float lightning;      /* strikes per second at full intensity */
 	float elapsed;        /* seconds in the current state */
+	float duration;       /* how long this state lasts, fixed when it began */
 	float ground_wetness; /* 0..1, integrated from precipitation */
+	float local;          /* 0..1, this point's share of the weather */
 } rg_planet_weather;
 
 typedef struct {
@@ -342,11 +351,45 @@ typedef struct {
 	float wetness;          /* 0..1, global ground wetness from rain */
 } rg_planet_sky_state;
 
+/* What the audio thread needs from the weather, and nothing else. The mixer turns
+   these into wind, rain, thunder and grit beds; the planet never synthesises. */
+typedef struct {
+	float wind;    /* 0..1 */
+	float rain;    /* 0..1 */
+	float thunder; /* 0..1, chance this frame */
+	float rumble;  /* 0..1, the low bed under dust and ash storms */
+	float grit;    /* 0..1, particles driven against the suit */
+	float gust;    /* 0..1, fast variation for the wind bed */
+} rg_planet_weather_audio;
+
 void rg_planet_weather_init(rg_planet_weather *weather, const rg_planet_def *def);
-/* Advances the state machine. Deterministic in (seed, elapsed): calling it with
-   the same dt sequence yields the same weather. Pure apart from `weather`. */
+/* Advances the state machine at the point the player is standing, so the biome
+   underfoot decides which weather this planet can brew. A state's duration is
+   fixed when it begins, so intensity ramps in and out smoothly instead of
+   twitching, and the result is deterministic in (seed, position, tick) for a
+   fixed dt sequence. Pure apart from `weather`. */
 void rg_planet_weather_advance(rg_planet_weather *weather, const rg_planet_def *def,
-			       double dt, uint64_t tick);
+			       rg_vec3 position, double dt, uint64_t tick);
+/* The weather's strength at a point: the global state modulated by the biome
+   there, so a dust storm rages on the dust flats and dies on the ice. Pure. */
+float rg_planet_weather_local(const rg_planet_def *def, const rg_planet_weather *weather,
+			      float x, float z);
+/* Wind velocity in m/s at a world point: prevailing direction, gust structure,
+   vertical shear above the ground, and shelter in a hollow. This is what pushes
+   drones and rovers and drives the dust. Pure. */
+rg_vec3 rg_planet_wind_at(const rg_planet_def *def, const rg_planet_weather *weather,
+			  rg_vec3 position);
+/* Suspended dust load at a point, 0..1: what thickens the air and what the
+   particle and material systems read. Pure. */
+float rg_planet_weather_dust_at(const rg_planet_def *def, const rg_planet_weather *weather, float x,
+				float z);
+/* Whether a thunderclap lands in this frame: 1.0 or 0.0, at the planet's strike
+   rate. Pure, so the mixer and the sky never disagree about a strike. */
+float rg_planet_sky_thunder_chance(const rg_planet_def *def, const rg_planet_weather *weather,
+				   uint64_t tick);
+/* Levels for the audio thread. Pure. */
+void rg_planet_weather_audio_state(const rg_planet_def *def, const rg_planet_weather *weather,
+				   rg_vec3 position, uint64_t tick, rg_planet_weather_audio *out);
 /* Where the sun is at a given planet time. Pure. */
 void rg_planet_sun(const rg_planet_def *def, double planet_time, rg_vec3 *out_direction,
 		   float *out_elevation, float *out_day_fraction);
