@@ -242,6 +242,28 @@ those voices need: `speed`, `slip_speed`, `bump_impact`, per-wheel `spin`,
 - No wet or icy surfaces. If the planet thread adds weather, the surface table gains
   rows; the model does not change.
 
+## Body
+
+`src/rover/rg_rover_body.{h,c}` — the drawn rover as a table of primitives on seven
+nodes (chassis plus six hubs) and the code that composes a node into one mesh. The
+offsets are the model's own: hubs at 0.28 m, tyres of 0.52 m radius, tracks at
++-1.05 m, axles at -1.80, 0 and 1.80 m, belly plate at -0.45 m. So the thing on
+screen sits on the wheels that carry it, and a wheel node can be turned about X
+without the rest of the rover moving.
+
+The silhouette is a two-layer hull — a 1.90 x 0.55 x 2.60 m main body over a belly
+plate and under a deck — with side pods that double as fenders, a nose wedge with two
+lamp housings, a rear rack with a canister and an exhaust, and a mast carrying a
+sensor head, a glass lens and a beacon. Seven materials: hull, panel, tyre, actuator,
+emissive, glass, trim. Forty-odd parts, which is enough for the shape to read at 1440p
+without the wheels turning into thirty-two-sided cylinders.
+
+Meshes are generated, never authored: each part becomes an `rg_primitive_desc`, the
+nodes' vertices are transformed and merged into one buffer with tangents and a bounds
+box, and the result is handed to the asset layer like any other procedural mesh. The
+composition runs on an arena with a scratch arena it wipes per part, so it allocates
+nothing that has to be freed.
+
 ## Proof
 
 The binding has its own four cases in `tests/test_rover_phys.c`, run against a real
@@ -345,6 +367,7 @@ tyre model reads.
 1. This document, the model and its tests — landed headless, no renderer needed.
 2. `RG_VIEW_ROVER`, the driver and chase rigs, and the audio listener — landed with the
    model's first PR.
-3. The `rg_phys_*` world adapter and the registered chassis body — landed once physics
-   was in the tree; the chassis, wheel and mast geometry through `rg_assets_*` follows.
+3. The `rg_phys_*` world adapter and the registered chassis body, then the chassis,
+   wheel and mast geometry through `rg_assets_*` — both landed once physics and the
+   asset layer were in the tree.
 4. Motor and gravel audio, controls, and the 1440p captures of a real driving pass.
