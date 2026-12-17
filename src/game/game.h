@@ -130,6 +130,11 @@ void rg_demo_scene_aim_ridge(rg_gfx_frame *frame, float x, float z, float radius
 /* Appends the squad map as the frame's next view, inset bottom-right. */
 bool rg_demo_scene_add_map(rg_gfx_frame *frame);
 
+/* Runs a scene's frame hook, and only a scene's frame hook, when a capture hands
+   it the camera. Returns whether there was one to run. */
+bool rg_demo_apply_scene_frame(rg_gfx_frame *frame, const rg_demo_scene *scene,
+			       bool capture_mode);
+
 float rg_demo_terrain_height(float x, float z);
 rg_vec3 rg_demo_terrain_normal(float x, float z);
 /* The asset layer, for a scene that generates its own meshes and textures. */

@@ -1486,9 +1486,7 @@ static bool demo_render_frame(rg_game *game, double frame_seconds)
 	   begun: it owns the camera, the sky and the fog, and may append the squad map
 	   as a second view. Only a capture hands the camera to the scene; an
 	   interactive run keeps the camera the player is driving. */
-	if (game->capture_mode && game->scene_desc && game->scene_desc->frame) {
-		game->scene_desc->frame(&frame);
-	}
+	rg_demo_apply_scene_frame(&frame, game->scene_desc, game->capture_mode);
 
 	rg_gfx_frame_begin(game->gfx, &frame);
 
