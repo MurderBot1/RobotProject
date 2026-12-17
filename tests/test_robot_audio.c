@@ -244,3 +244,129 @@ RG_TEST(test_audio_patches_are_ordered_and_sane)
 		RG_CHECK(absurd.frequency <= 4.0f * pulse.frequency + 1.0f);
 	}
 }
+
+/* --- through the real mixer ------------------------------------------------- */
+
+#include "rg_audio.h"
+#include "rg_robot_audio_mixer.h"
+
+static void listener_at_origin(rg_mixer *mixer)
+{
+	rg_audio_listener listener;
+
+	memset(&listener, 0, sizeof(listener));
+	listener.position[2] = 0.0f;
+	listener.forward[2] = -1.0f;
+	listener.right[0] = 1.0f;
+	listener.forward[1] = 0.0f;
+	rg_mixer_set_listener(mixer, &listener);
+}
+
+RG_TEST(test_audio_mixer_plays_every_sound)
+{
+	for (int sound = 0; sound < (int)RG_ROBOT_SOUND_COUNT; ++sound) {
+		rg_mixer *mixer = rg_mixer_create(48000, 32);
+		rg_robot_sound_event event;
+		float block[960];
+		float peak = 0.0f;
+		double energy = 0.0;
+		int frames = 0;
+		bool finite = true;
+		int block_index;
+
+		RG_CHECK(mixer != NULL);
+		if (!mixer) {
+			continue;
+		}
+		listener_at_origin(mixer);
+
+		event.sound = (rg_robot_sound)sound;
+		event.position = rg_v3(0.0f, 0.0f, -1.0f);
+		event.gain = 0.8f;
+		event.pitch = 1.0f;
+		RG_CHECK(rg_robot_audio_play(mixer, &event) != RG_VOICE_NONE);
+
+		/* A second and a half: long enough for the cannon's tail. */
+		for (block_index = 0; block_index < 150; ++block_index) {
+			rg_mixer_render(mixer, block, 480);
+
+			for (int i = 0; i < 960; ++i) {
+				float v = block[i];
+
+				if (!(v == v) || v > 1.0e6f || v < -1.0e6f) {
+					finite = false;
+				}
+				if (fabsf(v) > peak) {
+					peak = fabsf(v);
+				}
+				energy += (double)v * (double)v;
+			}
+			frames += 480;
+		}
+
+		/* Every sound is audible, never clips the mix, and lands back at silence. */
+		RG_CHECK(finite);
+		RG_CHECK(peak > 0.0005f);
+		RG_CHECK(peak <= 1.0f);
+		RG_CHECK(energy > 0.0);
+		RG_CHECK(frames == 72000);
+
+		/* And it has stopped by the end: the tail of the longest sound is inside
+		   1.5 s, so the last block is silent. */
+		{
+			float tail = 0.0f;
+
+			for (int i = 0; i < 960; ++i) {
+				if (fabsf(block[i]) > tail) {
+					tail = fabsf(block[i]);
+				}
+			}
+			RG_CHECK(tail < 0.02f);
+		}
+		rg_mixer_destroy(mixer);
+	}
+}
+
+RG_TEST(test_audio_mixer_cannon_is_the_biggest_sound)
+{
+	float peak[RG_ROBOT_SOUND_COUNT];
+
+	for (int sound = 0; sound < (int)RG_ROBOT_SOUND_COUNT; ++sound) {
+		rg_mixer *mixer = rg_mixer_create(48000, 32);
+		rg_robot_sound_event event;
+		float block[960];
+		float loudest = 0.0f;
+		double energy = 0.0;
+
+		mixer = mixer;
+		if (!mixer) {
+			RG_CHECK(false);
+			return;
+		}
+		listener_at_origin(mixer);
+		event.sound = (rg_robot_sound)sound;
+		event.position = rg_v3(0.0f, 0.0f, -1.0f);
+		event.gain = 1.0f;
+		event.pitch = 1.0f;
+		(void)rg_robot_audio_play(mixer, &event);
+
+		for (int i = 0; i < 40; ++i) {
+			rg_mixer_render(mixer, block, 480);
+			for (int f = 0; f < 960; ++f) {
+				if (fabsf(block[f]) > loudest) {
+					loudest = fabsf(block[f]);
+				}
+				energy += (double)block[f] * (double)block[f];
+			}
+		}
+		(void)loudest;
+		peak[sound] = (float)sqrt(energy / (40.0 * 960.0));
+		rg_mixer_destroy(mixer);
+	}
+
+	/* The ordering that makes the weapons read as different things: the cannon is
+	   louder than either hand, and a servo step is quieter than a shot. */
+	RG_CHECK(peak[RG_ROBOT_SOUND_FIRE_CANNON] > peak[RG_ROBOT_SOUND_FIRE_PULSE]);
+	RG_CHECK(peak[RG_ROBOT_SOUND_FIRE_CANNON] > peak[RG_ROBOT_SOUND_FIRE_ARC]);
+	RG_CHECK(peak[RG_ROBOT_SOUND_FIRE_PULSE] > peak[RG_ROBOT_SOUND_STEP_L]);
+}
