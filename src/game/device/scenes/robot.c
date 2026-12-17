@@ -21,6 +21,8 @@
 #include "rg_hud.h"
 #include "rg_math.h"
 #include "rg_rig.h"
+#include "diag.h"
+#include "rg_rig_anim.h"
 #include "rg_robot_body.h"
 #include "rg_robot_mesh.h"
 
@@ -225,8 +227,14 @@ static void robot_frame_head(rg_gfx_frame *frame)
 	if (frame->view_count == 0) {
 		return;
 	}
-	set_camera(&frame->views[0], rg_v3(0.34f, ground + 1.80f, 1.25f),
-		   rg_v3(0.0f, ground + 1.60f, 0.0f), 40.0f);
+	/* At the visor's own height and far enough back that the brow does not shade it:
+	   from closer and above, the helmet's top panel fills the frame instead of its
+	   face. */
+	/* Above the lens line, looking slightly down into the recess: level with it, the
+	   brow shades the lens and the frame shows a blank panel where the face should
+	   be. */
+	set_camera(&frame->views[0], rg_v3(0.26f, ground + 1.775f, 1.65f),
+		   rg_v3(0.0f, ground + 1.665f, 0.0f), 30.0f);
 }
 
 /* The HUD draws through the renderer's own overlay primitives: a quad is a
@@ -354,6 +362,132 @@ RG_DEMO_SCENE(robot) = {
 /* The HUD is a screen-space layer, so the frame that proves it is the frame that
  * shows the machine it addresses. First-person arms need their own rig pass (the
  * body pose puts them behind the lens) and are not what this scene is for. */
+
+/* First person. The arms come from `rg_rig_fp_pose`, which put the rig's root at the
+ * eye and lays the hands out in camera space; the camera transform is applied to
+ * those bones and only the parts the body table flags for first person are drawn.
+ * A body pose would put the arms behind the lens, which is why this is not a
+ * camera move on the three-quarter scene. */
+static void robot_frame_first_person(rg_gfx_frame *frame)
+{
+	float ground = rg_demo_terrain_height(0.0f, 0.0f);
+
+	rg_demo_scene_sky(frame, &robot_sky_three_quarter);
+	tighten_for_close_up(frame);
+	if (frame->view_count == 0) {
+		return;
+	}
+	/* Eye inside the head, looking slightly down the barrels at a player's field of
+	 * view rather than a photographer's. */
+	set_camera(&frame->views[0], rg_v3(0.0f, ground + 1.72f, 0.10f),
+		   rg_v3(0.06f, ground + 1.34f, 3.20f), 75.0f);
+}
+
+static void robot_fp_draw(rg_gfx *gfx, const rg_gfx_frame_params *params)
+{
+	rg_rig rig;
+	rg_pose pose;
+	rg_rig_fp_state fp;
+	rg_rig_fp_input in;
+	rg_transform world[RG_BONE_COUNT];
+	rg_transform camera;
+	rg_vec3 eye_offset;
+	float kick_pitch = 0.0f;
+	float kick_yaw = 0.0f;
+	uint32_t i;
+
+	(void)params;
+	build_body(gfx);
+	if (!g_scene.built || g_scene.mesh_count == 0) {
+		return;
+	}
+
+	memset(&in, 0, sizeof in);
+	in.speed = 0.0f;
+	in.speed_ratio = 0.0f;
+	in.grounded = true;
+	in.weapon = 1;
+	rg_rig_fp_reset(&fp);
+	rg_rig_init(&rig);
+	/* Settle the springs before the frame is taken, so the hands rest instead of
+	 * still travelling from wherever they started. */
+	for (i = 0; i < 90; ++i) {
+		rg_rig_fp_update(&fp, &in, 1.0f / 60.0f);
+	}
+	/* The first-person pose writes only what it owns, so the rest of the rig has to
+	 * start from a known pose rather than whatever the last frame left. */
+	rg_rig_pose_rest(&pose);
+	rg_rig_fp_pose(&rig, &fp, &in, &pose);
+	rg_rig_fp_camera(&fp, &eye_offset, &kick_pitch, &kick_yaw);
+	rg_rig_evaluate(&rig, &pose, world);
+
+	/* The pose is in camera space, so the camera is the rig's parent. */
+	memset(&camera, 0, sizeof camera);
+	camera.position = rg_v3(0.0f, g_scene.ground_y + 1.72f, 0.10f);
+	camera.rotation = rg_quat_axis_angle(rg_v3(0.0f, 1.0f, 0.0f), 0.0f);
+	camera.scale = rg_v3(1.0f, 1.0f, 1.0f);
+	/* The presentation rig lays the hands out around the eye, which leaves the arm
+	 * mass behind the lens; pull the whole arm set forward and down into the lower
+	 * third of the frame, where a first-person player expects to see it. */
+	{
+		rg_transform presentation;
+
+		memset(&presentation, 0, sizeof presentation);
+		presentation.position = rg_v3(0.0f, -0.12f, 0.42f);
+		presentation.rotation = rg_quat_identity();
+		presentation.scale = rg_v3(1.0f, 1.0f, 1.0f);
+		for (i = 0; i < RG_BONE_COUNT; ++i) {
+			world[i] = rg_transform_mul(rg_transform_mul(camera, presentation), world[i]);
+		}
+	}
+	rg_robot_draw_list_build(&g_scene.body, &g_scene.layout, world, &g_scene.list);
+
+	{
+		uint32_t fp_count = 0;
+		uint32_t k;
+
+		for (k = 0; k < g_scene.list.count; ++k) {
+			if ((g_scene.list.items[k].flags & RG_PART_FLAG_FIRST_PERSON) != 0) {
+				fp_count++;
+				if (fp_count == 1) {
+					rg_diag_log("fp: first item bone %u at %f %f %f",
+						    (unsigned)g_scene.list.items[k].bone,
+						    (double)g_scene.list.items[k].xform.position.x,
+						    (double)g_scene.list.items[k].xform.position.y,
+						    (double)g_scene.list.items[k].xform.position.z);
+				}
+			}
+		}
+		rg_diag_log("fp: %u of %u parts flagged first person", (unsigned)fp_count,
+			    (unsigned)g_scene.list.count);
+	}
+
+	for (i = 0; i < g_scene.list.count; ++i) {
+		const rg_robot_draw_item *item = &g_scene.list.items[i];
+		uint32_t mesh_index = (uint32_t)(item->mesh - 1u);
+
+		if ((item->flags & RG_PART_FLAG_FIRST_PERSON) == 0) {
+			continue;
+		}
+		if (item->material >= RG_ROBOT_MAT_COUNT || mesh_index >= g_scene.mesh_count) {
+			continue;
+		}
+		if (g_scene.meshes[mesh_index] == RG_MESH_NONE ||
+		    g_scene.materials[item->material] == RG_MATERIAL_NONE) {
+			continue;
+		}
+		rg_gfx_draw(gfx, 0, g_scene.meshes[mesh_index], g_scene.materials[item->material],
+			    rg_robot_draw_item_matrix(item));
+	}
+}
+
+RG_DEMO_SCENE(robot_fp) = {
+	.name = "robot-fp",
+	.frame = robot_frame_first_person,
+	.draw = robot_fp_draw,
+	.reset = NULL,
+};
+
 RG_DEMO_SCENE(robot_head) = {
 	.name = "robot-head",
 	.frame = robot_frame_head,
