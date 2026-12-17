@@ -214,6 +214,21 @@ static void robot_frame_three_quarter(rg_gfx_frame *frame)
 		   rg_v3(0.0f, ground + 1.08f, 0.0f), 36.0f);
 }
 
+/* A close pass on the head: the part every player looks at first, judged at the
+ * distance a first-person camera actually sees it from. */
+static void robot_frame_head(rg_gfx_frame *frame)
+{
+	float ground = rg_demo_terrain_height(0.0f, 0.0f);
+
+	rg_demo_scene_sky(frame, &robot_sky_three_quarter);
+	tighten_for_close_up(frame);
+	if (frame->view_count == 0) {
+		return;
+	}
+	set_camera(&frame->views[0], rg_v3(0.34f, ground + 1.80f, 1.25f),
+		   rg_v3(0.0f, ground + 1.60f, 0.0f), 40.0f);
+}
+
 /* The HUD draws through the renderer's own overlay primitives: a quad is a
  * rectangle and a label is text, which is what `rg_gfx_rect` and `rg_gfx_text`
  * take. A quad carrying an icon index draws as its rectangle; icons are a renderer
@@ -339,6 +354,13 @@ RG_DEMO_SCENE(robot) = {
 /* The HUD is a screen-space layer, so the frame that proves it is the frame that
  * shows the machine it addresses. First-person arms need their own rig pass (the
  * body pose puts them behind the lens) and are not what this scene is for. */
+RG_DEMO_SCENE(robot_head) = {
+	.name = "robot-head",
+	.frame = robot_frame_head,
+	.draw = robot_draw,
+	.reset = NULL,
+};
+
 RG_DEMO_SCENE(robot_hud) = {
 	.name = "robot-hud",
 	.frame = robot_frame_three_quarter,
