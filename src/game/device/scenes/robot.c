@@ -45,8 +45,8 @@ static robot_scene_state g_scene;
 static rg_hud_list g_hud;
 
 static const rg_demo_sky robot_sky_three_quarter = {
-	.elevation_deg = 38.0f,
-	.azimuth_deg = 215.0f,
+	.elevation_deg = 35.0f,
+	.azimuth_deg = 32.0f,
 	.sun_color = { 1.0f, 0.95f, 0.88f },
 	.sun_intensity = 2.6f,
 	.zenith = { 0.16f, 0.30f, 0.58f },
@@ -114,7 +114,7 @@ static void build_body(rg_gfx *gfx)
 			g_scene.descs[g_scene.mesh_count] = desc;
 			g_scene.mesh_count++;
 		}
-		g_scene.part_mesh[i] = (uint16_t)match;
+		g_scene.part_mesh[i] = match < g_scene.mesh_count ? (uint16_t)match : (uint16_t)-1;
 	}
 	rg_arena_release(&arena);
 
@@ -122,7 +122,12 @@ static void build_body(rg_gfx *gfx)
 	g_scene.layout.count = g_scene.body.count;
 	g_scene.layout.lod = RG_ROBOT_LOD_HIGH;
 	for (i = 0; i < g_scene.body.count && i < RG_ROBOT_MAX_PARTS; ++i) {
-		g_scene.layout.parts[i] = (rg_asset_id)g_scene.part_mesh[i] + 1u;
+		/* Only `parts[]` is meaningful here: the draw list carries it as a tag and
+		   nothing indexes the asset registry with it. A part with no mesh gets tag
+		   0 and is skipped in the draw. */
+		g_scene.layout.parts[i] = g_scene.part_mesh[i] == (uint16_t)-1
+						 ? 0u
+						 : (rg_asset_id)g_scene.part_mesh[i] + 1u;
 	}
 
 	for (i = 0; i < (uint32_t)RG_ROBOT_MAT_COUNT; ++i) {
@@ -155,10 +160,10 @@ static void build_body(rg_gfx *gfx)
 		rg_rig_aim(&rig, &pose, rg_v3(0.34f, 0.02f, 1.0f));
 		rg_rig_solve_two_bone(&rig, &pose, RG_BONE_UPPERARM_L, RG_BONE_FOREARM_L,
 				      RG_BONE_HAND_L, rg_v3(0.22f, g + 1.38f, 0.98f),
-				      rg_v3(0.0f, -1.0f, 0.30f));
+				      rg_v3(0.95f, g + 1.05f, -0.10f));
 		rg_rig_solve_two_bone(&rig, &pose, RG_BONE_UPPERARM_R, RG_BONE_FOREARM_R,
 				      RG_BONE_HAND_R, rg_v3(-0.27f, g + 1.46f, 0.74f),
-				      rg_v3(0.0f, -1.0f, 0.15f));
+				      rg_v3(-0.95f, g + 1.05f, -0.05f));
 		rg_rig_evaluate(&rig, &pose, world);
 		rg_robot_draw_list_build(&g_scene.body, &g_scene.layout, world, &g_scene.list);
 	}
@@ -292,7 +297,7 @@ static void draw_body(rg_gfx *gfx)
 	uint32_t i;
 
 	build_body(gfx);
-	if (!g_scene.built) {
+	if (!g_scene.built || g_scene.mesh_count == 0) {
 		return;
 	}
 	for (i = 0; i < g_scene.list.count; ++i) {
