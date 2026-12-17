@@ -556,13 +556,13 @@ static void rover_aim(rg_gfx_frame *frame, float side, float distance, float hei
 static void rover_frame_hero(rg_gfx_frame *frame)
 {
 	rg_demo_scene_sky(frame, &rover_sky_hero);
-	rover_aim(frame, 3.6f, 8.4f, 2.2f, 0.9f, 40.0f);
+	rover_aim(frame, 4.4f, 9.2f, 2.5f, 0.85f, 38.0f);
 }
 
 static void rover_frame_low(rg_gfx_frame *frame)
 {
 	rg_demo_scene_sky(frame, &rover_sky_low);
-	rover_aim(frame, 2.4f, 5.4f, 0.95f, 0.6f, 48.0f);
+	rover_aim(frame, 3.0f, 7.6f, 1.15f, 0.55f, 44.0f);
 }
 
 RG_DEMO_SCENE(rover_hero) = {
