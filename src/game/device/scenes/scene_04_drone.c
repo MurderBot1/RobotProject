@@ -57,7 +57,7 @@ static void drone_frame_three_quarter(rg_gfx_frame *frame)
 	rg_demo_scene_sky(frame, &drone_sky_three_quarter);
 	rg_vec3 p = rg_demo_drone_origin();
 
-	rg_demo_scene_aim_world(frame, rg_v3(p.x + 1.35f, p.y + 3.15f, p.z + 2.05f), p, 50.0f);
+	rg_demo_scene_aim_world(frame, rg_v3(p.x + 1.05f, p.y + 1.45f, p.z + 1.55f), p, 42.0f);
 }
 
 static void drone_frame_underside(rg_gfx_frame *frame)
@@ -65,7 +65,7 @@ static void drone_frame_underside(rg_gfx_frame *frame)
 	rg_demo_scene_sky(frame, &drone_sky_underside);
 	rg_vec3 p = rg_demo_drone_origin();
 
-	rg_demo_scene_aim_world(frame, rg_v3(p.x + 1.05f, p.y + 1.70f, p.z + 1.55f), p, 50.0f);
+	rg_demo_scene_aim_world(frame, rg_v3(p.x + 0.85f, p.y - 1.05f, p.z + 1.25f), p, 42.0f);
 }
 
 static void drone_frame_modules(rg_gfx_frame *frame)
@@ -73,7 +73,7 @@ static void drone_frame_modules(rg_gfx_frame *frame)
 	rg_demo_scene_sky(frame, &drone_sky_modules);
 	rg_vec3 p = rg_demo_drone_origin();
 
-	rg_demo_scene_aim_world(frame, rg_v3(p.x + 0.62f, p.y + 1.25f, p.z + 0.80f), p, 45.0f);
+	rg_demo_scene_aim_world(frame, rg_v3(p.x + 0.55f, p.y + 0.95f, p.z + 0.72f), p, 38.0f);
 }
 
 RG_DEMO_SCENE(drone_three_quarter) = {
