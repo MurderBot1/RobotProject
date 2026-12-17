@@ -213,7 +213,7 @@ static void draw_person(rg_gfx *gfx, const rg_gfx_frame_params *params, uint32_t
 	rg_vertex *cursor = g_scene.deformed[index];
 	uint32_t j;
 
-	in->position = rg_v3(g_scene.home[index].x, 0.0f, g_scene.home[index].z);
+	in->position = rg_v3(0.0f, 0.0f, 0.0f);
 	in->yaw = g_scene.yaw[index];
 	/* Each person breathes on their own clock rather than the scene's. */
 	rg_sci_anim_update(state, in, dt);
@@ -228,8 +228,8 @@ static void draw_person(rg_gfx *gfx, const rg_gfx_frame_params *params, uint32_t
 	{
 		rg_transform lift;
 
-		lift.position = rg_v3(0.0f, g_scene.home[index].y, 0.0f);
-		lift.rotation = rg_quat_axis_angle(rg_v3(0.0f, 1.0f, 0.0f), 0.0f);
+		lift.position = g_scene.home[index];
+		lift.rotation = rg_quat_axis_angle(rg_v3(0.0f, 1.0f, 0.0f), g_scene.yaw[index]);
 		lift.scale = rg_v3(1.0f, 1.0f, 1.0f);
 		model = rg_mat4_from_transform(lift);
 	}
