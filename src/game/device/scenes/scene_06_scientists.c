@@ -113,6 +113,10 @@ static void generate_people(void)
 			return;
 		}
 		rg_sci_anim_reset(&g_scene.anim[i], &genome);
+		/* A person turns towards a new facing at a walking turn rate, so a scene that
+		   starts them in the other direction spends its first second spinning. They
+		   have been facing this way all their lives: set it, do not walk there. */
+		g_scene.anim[i].yaw = g_scene.yaw[i];
 		memset(&g_scene.input[i], 0, sizeof g_scene.input[i]);
 		g_scene.input[i].position = g_scene.home[i];
 		g_scene.input[i].yaw = g_scene.yaw[i];
