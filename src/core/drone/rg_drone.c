@@ -57,7 +57,9 @@ rg_drone_config rg_drone_config_default(void)
 	c.scanner_mount = rg_v3(0.0f, 0.135f, -0.06f);
 	c.turret_mount = rg_v3(0.0f, -0.145f, 0.05f);
 
-	c.rotor_arm = 0.34f;
+	/* 0.40 m out on both axes: the moment arm for the mixer, and far enough out that
+	   a 0.15 m blade clears the hull corner instead of sweeping through it. */
+	c.rotor_arm = 0.40f;
 	c.rotor_height = 0.06f;
 	/* 128 N of thrust against 45 N of hull: 2.8 g empty, 1.6 g fully fitted, so the
 	   modules are felt in the throttle as well as in the inertia. */
@@ -127,6 +129,13 @@ const rg_vec3 rg_drone_camera_mount[RG_DRONE_CAMERA_COUNT] = {
 	{0.0f, 0.035f, 0.235f},
 	{-0.21f, 0.035f, 0.0f},
 	{0.21f, 0.035f, 0.0f},
+};
+
+const float rg_drone_camera_pitch_bias[RG_DRONE_CAMERA_COUNT] = {
+	-0.3491f,
+	-0.4363f,
+	-0.6109f,
+	-0.6109f,
 };
 
 float rg_drone_mass(const rg_drone *drone)
@@ -359,6 +368,7 @@ void rg_drone_init(rg_drone *drone, const rg_drone_config *config, rg_vec3 posit
 		drone->cameras[i].orientation = drone->state.orientation;
 		drone->cameras[i].mount = rg_drone_camera_mount[i];
 		drone->cameras[i].boresight = rg_drone_camera_boresight[i];
+		drone->cameras[i].pitch_bias = rg_drone_camera_pitch_bias[i];
 		drone->cameras[i].pitch = 0.0f;
 		drone->cameras[i].pitch_rate = 0.0f;
 		drone->cameras[i].mode = RG_DRONE_CAMERA_STABILISED;

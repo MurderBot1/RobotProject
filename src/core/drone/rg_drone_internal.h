@@ -29,6 +29,14 @@ void rg_drone_control(const rg_drone *drone, const rg_drone_input *input, rg_vec
 /* Airframe yaw in radians, 0 = looking along -Z. */
 float rg_drone_heading_of(rg_quat orientation);
 
+/* Hard points shared by the module behaviour and the part list, so the ray origin
+   and the drawn surface cannot drift apart. */
+#define RG_DRONE_SCANNER_LENS_REACH 0.09f
+/* 0.42 m from the yoke: enough that the barrel tip clears the chin fairing and the
+   gun is visible past the nose, which is what makes the turret state read at a
+   glance. The part list and the firing point read the same number. */
+#define RG_DRONE_MUZZLE_REACH 0.42f
+
 /* The body-frame offset of the scanner lens and the turret muzzle, or false. */
 bool rg_drone_scanner_mount(const rg_drone *drone, rg_vec3 *out);
 bool rg_drone_turret_mount(const rg_drone *drone, rg_vec3 *out);

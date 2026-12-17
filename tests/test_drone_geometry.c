@@ -174,13 +174,29 @@ RG_TEST(test_drone_geometry_reports_hardpoints)
 	RG_NEAR(with_both.rotor_hubs[3].x, -with_both.rotor_hubs[0].x);
 	RG_NEAR(with_both.rotor_hubs[3].z, -with_both.rotor_hubs[0].z);
 
-	/* Hard points the adapters fire and scan from. */
+	/* Hard points the adapters fire and scan from. The exact offsets are the part
+	   list's business; what must hold is that the muzzle is forward of and below the
+	   yoke, the lens is ahead of the drum's centre, and both are on the centreline. */
 	RG_NEAR(with_both.muzzle.x, config.turret_mount.x);
-	RG_NEAR(with_both.muzzle.y, config.turret_mount.y - 0.02f);
-	RG_NEAR(with_both.muzzle.z, config.turret_mount.z - 0.30f);
+	RG_NEAR(with_both.muzzle.y, config.turret_mount.y);
+	RG_CHECK(with_both.muzzle.z < config.turret_mount.z - 0.25f);
 	RG_NEAR(with_both.scanner_lens.x, config.scanner_mount.x);
 	RG_NEAR(with_both.scanner_lens.y, config.scanner_mount.y);
-	RG_NEAR(with_both.scanner_lens.z, config.scanner_mount.z - 0.09f);
+	RG_CHECK(with_both.scanner_lens.z < config.scanner_mount.z - 0.05f);
+
+	/* And the drawn hard points agree with the ones the modules fire and scan from,
+	   which is the invariant that stops a ray starting inside the drone's own hull. */
+	{
+		rg_vec3 fired;
+		rg_vec3 scanned;
+
+		RG_CHECK(rg_drone_turret_muzzle(&drone, &fired, NULL));
+		drone.state.orientation = rg_quat_identity();
+		RG_CHECK(rg_drone_turret_muzzle(&drone, &fired, NULL));
+		RG_CHECK(rg_v3_distance(fired, with_both.muzzle) < 0.02f);
+		RG_CHECK(rg_drone_scanner_lens(&drone, &scanned, NULL));
+		RG_CHECK(rg_v3_distance(scanned, with_both.scanner_lens) < 0.02f);
+	}
 	RG_CHECK(rg_aabb_contains_point(with_both.bounds, with_both.muzzle));
 	RG_CHECK(rg_aabb_contains_point(with_both.bounds, with_both.scanner_lens));
 

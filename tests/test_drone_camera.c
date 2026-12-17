@@ -63,14 +63,19 @@ RG_TEST(test_drone_cameras_face_four_ways)
 	}
 
 	/* The forward feed is the pilot's reference, so it has to point down the nose
-	   once the gimbal has settled. */
+	   (less its fixed depression) once the gimbal has settled. */
 	RG_CHECK(angle_degrees(rg_drone_camera_forward(&drone, RG_DRONE_CAMERA_FORWARD),
-			       rg_quat_forward(drone.state.orientation)) <= 10.0f);
+			       rg_quat_forward(drone.state.orientation)) <=
+		 10.0f + RG_RAD_TO_DEG * fabsf(drone.cameras[RG_DRONE_CAMERA_FORWARD].pitch_bias));
 
-	/* Every feed settles on the horizon, whichever way the hull points. */
+	/* Every feed settles on its own fixed depression and its own direction, whichever
+	   way the hull points. */
 	for (i = 0; i < RG_DRONE_CAMERA_COUNT; ++i) {
-		RG_CHECK(fabsf(pitch_degrees(
-				 rg_drone_camera_forward(&drone, (rg_drone_camera_id)i))) <= 10.0f);
+		float expected = RG_RAD_TO_DEG * drone.cameras[i].pitch_bias;
+
+		RG_CHECK(fabsf(pitch_degrees(rg_drone_camera_forward(
+				      &drone, (rg_drone_camera_id)i)) -
+			       expected) <= 10.0f);
 	}
 }
 
@@ -171,9 +176,15 @@ RG_TEST(test_drone_camera_stays_level_in_a_gust)
 		rg_drone_set_wind(&drone, rg_v3(gust, 0.0f, 0.0f));
 		rg_drone_step(&drone, &flown, DRONE_CAMERA_STEP);
 
-		for (i = 0; i < RG_DRONE_CAMERA_COUNT; ++i) {
-			float camera_pitch = fabsf(pitch_degrees(rg_drone_camera_forward(
-				&drone, (rg_drone_camera_id)i)));
+		/* The first two seconds are the gimbals settling onto their own depression
+		   from the pose they were initialised in, which is not what this measures. */
+		for (i = 0; i < RG_DRONE_CAMERA_COUNT && t >= 2.0f; ++i) {
+			/* Measured against the feed's own fixed depression: what must hold is
+			   that the gust does not move it, not that every feed looks level. */
+			float camera_pitch = fabsf(
+				pitch_degrees(rg_drone_camera_forward(
+					&drone, (rg_drone_camera_id)i)) -
+				RG_RAD_TO_DEG * drone.cameras[i].pitch_bias);
 
 			if (camera_pitch > worst_camera_pitch) {
 				worst_camera_pitch = camera_pitch;
@@ -188,7 +199,9 @@ RG_TEST(test_drone_camera_stays_level_in_a_gust)
 		}
 		if (t >= 9.0f) {
 			float camera_pitch = fabsf(
-				pitch_degrees(rg_drone_camera_forward(&drone, RG_DRONE_CAMERA_FORWARD)));
+				pitch_degrees(rg_drone_camera_forward(&drone,
+								      RG_DRONE_CAMERA_FORWARD)) -
+				RG_RAD_TO_DEG * drone.cameras[RG_DRONE_CAMERA_FORWARD].pitch_bias);
 			if (camera_pitch > settled_pitch) {
 				settled_pitch = camera_pitch;
 			}
@@ -203,10 +216,12 @@ RG_TEST(test_drone_camera_stays_level_in_a_gust)
 	/* And the nod settles rather than persisting. */
 	RG_CHECK(settled_pitch <= 1.0f);
 
-	/* The up axis is world up, not the hull's: a banked airframe does not tilt the
-	   feed, which is what keeps the horizon in the picture. */
-	RG_CHECK(rg_quat_up(drone.cameras[RG_DRONE_CAMERA_FORWARD].orientation).y >=
-		 cosf(1.0f * RG_DEG_TO_RAD));
+	/* The right axis is horizontal, not the hull's: a banked airframe does not roll
+	   the feed, which is what keeps the horizon in the picture. The feed is pitched
+	   down by its own bias, so it is the right axis, not the up axis, that carries
+	   the horizon lock. */
+	RG_CHECK(fabsf(rg_quat_right(drone.cameras[RG_DRONE_CAMERA_FORWARD].orientation).y) <=
+		 sinf(1.0f * RG_DEG_TO_RAD));
 }
 
 RG_TEST(test_drone_camera_locked_mode_is_rigid)
@@ -241,8 +256,8 @@ RG_TEST(test_drone_camera_locked_mode_is_rigid)
 	/* Turning one feed back to stabilised restores the horizon for that feed only. */
 	rg_drone_camera_set_mode(&drone, RG_DRONE_CAMERA_BACK, RG_DRONE_CAMERA_STABILISED);
 	step_frames(&drone, &flown, 30);
-	RG_CHECK(fabsf(pitch_degrees(rg_drone_camera_forward(&drone, RG_DRONE_CAMERA_BACK))) <=
-		 4.0f);
+	RG_CHECK(fabsf(pitch_degrees(rg_drone_camera_forward(&drone, RG_DRONE_CAMERA_BACK)) -
+		       RG_RAD_TO_DEG * drone.cameras[RG_DRONE_CAMERA_BACK].pitch_bias) <= 4.0f);
 	RG_CHECK(memcmp(&drone.cameras[RG_DRONE_CAMERA_FORWARD].orientation,
 			&drone.state.orientation, sizeof(rg_quat)) == 0);
 }

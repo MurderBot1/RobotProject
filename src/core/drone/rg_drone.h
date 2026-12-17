@@ -190,6 +190,9 @@ typedef struct {
 	rg_quat orientation;	/* body to world */
 	rg_vec3 mount;		/* m, body space, fixed */
 	rg_vec3 boresight;	/* unit, body space, fixed */
+	/* Fixed depression of the feed below the horizon, so each camera looks at a
+	   different band of ground and a scout can actually see what it is scouting. */
+	float pitch_bias;
 	float pitch;		/* rad, gimbal pitch relative to the horizon */
 	float pitch_rate;	/* rad/s, spring state */
 	rg_drone_camera_mode mode;
@@ -322,6 +325,10 @@ typedef struct {
    is level, so back, left and right are unambiguous as well as forward. */
 extern const rg_vec3 rg_drone_camera_boresight[RG_DRONE_CAMERA_COUNT];
 extern const rg_vec3 rg_drone_camera_mount[RG_DRONE_CAMERA_COUNT];
+/* Forward looks 20 degrees down, back 25, the sides 35: the four feeds then differ
+   in what they are pointed at as well as which way, which is the difference between
+   four cameras and four copies of one. */
+extern const float rg_drone_camera_pitch_bias[RG_DRONE_CAMERA_COUNT];
 
 /* --- the drone --- */
 

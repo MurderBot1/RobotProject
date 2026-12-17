@@ -12,17 +12,9 @@
    One width would chatter on and off every frame. */
 #define RG_DRONE_ON_TARGET_FACTOR 3.0f
 
-/* Barrel reach from the yoke to the muzzle, body space. It matches the geometry the
-   part list builds, which is what makes the recoil lever arm right. */
-#define RG_DRONE_MUZZLE_REACH 0.30f
-
 /* How hard the gimbal chases the aim error before the rate limit. High enough to be
    snappy, low enough not to ring. */
 #define RG_DRONE_SLEW_GAIN 9.0f
-
-/* Drum front face ahead of the scanner mount, matching the part the geometry builds.
-   Ranges and occlusion rays start here, so it has to be the drawn surface. */
-#define RG_DRONE_SCANNER_LENS_REACH 0.09f
 
 /* A level unit vector along a heading, in world space. */
 static rg_vec3 rg_vec3_forward_scaled(float heading, float reach)

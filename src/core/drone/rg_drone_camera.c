@@ -107,7 +107,7 @@ void rg_drone_cameras_update(rg_drone *drone, float dt)
 			/* Critically damped spring to level: the gimbal is carried by the
 			   airframe's pitch rate, and stiffness plus damping pull it back to
 			   the horizon. A gust is therefore a slow nod that settles. */
-			float push = -(omega * omega * cam->pitch) -
+			float push = -(omega * omega * (cam->pitch - cam->pitch_bias)) -
 				     damping * (cam->pitch_rate - rate_disturbance);
 			float rate = cam->pitch_rate + push * step;
 
@@ -123,7 +123,7 @@ void rg_drone_cameras_update(rg_drone *drone, float dt)
 		   poison the feed for the rest of the flight: a non-finite spring state is
 		   reset to level rather than propagated into every view matrix. */
 		if (!rg_isfinite_f(cam->pitch) || !rg_isfinite_f(cam->pitch_rate)) {
-			cam->pitch = 0.0f;
+			cam->pitch = cam->pitch_bias;
 			cam->pitch_rate = 0.0f;
 		}
 

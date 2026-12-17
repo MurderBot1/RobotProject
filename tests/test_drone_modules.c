@@ -325,8 +325,15 @@ void test_drone_turret_leads_a_moving_target(void)
 	/* The gun must point where the target WILL be, not where it is: at 25 m and
 	   850 m/s the flight time is 29 ms, so the lead is 0.35 m. Small, but it is the
 	   difference between aiming at the target and aiming at the aim point. */
-	to_lead = rg_v3_normalize(
-		rg_v3_sub(rg_v3_add(target, rg_v3_scale(target_velocity, 0.035f)), muzzle));
+	{
+		/* Lead by the actual flight time from the muzzle to the target, so the test
+		   does not encode the barrel's length. */
+		float range = rg_v3_distance(target, muzzle);
+		float flight = range / config.turret_muzzle_speed;
+
+		to_lead = rg_v3_normalize(
+			rg_v3_sub(rg_v3_add(target, rg_v3_scale(target_velocity, flight)), muzzle));
+	}
 	to_now = rg_v3_normalize(rg_v3_sub(target, muzzle));
 	lead_cos = rg_v3_dot(gun, to_lead);
 	now_cos = rg_v3_dot(gun, to_now);

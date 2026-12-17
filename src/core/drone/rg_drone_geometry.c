@@ -1,5 +1,7 @@
 #include "drone/rg_drone.h"
 
+#include "drone/rg_drone_internal.h"
+
 #include <math.h>
 
 /* Procedural part list and audio parameters.
@@ -21,7 +23,11 @@
 /* 0.19 m blade radius: a 15-inch prop, the size a 0.62 m motor-bolt square flies.
    Adjacent hubs are 0.62 m apart, so two discs of this radius leave 0.24 m of tip
    clearance and cannot clip each other at any rotor phase. */
-#define RG_DRONE_BLADE_RADIUS 0.19f
+/* A 0.30 m disc on a 0.40 m hub: with the hull at 0.20 x 0.24 half-extents the disc
+   has to clear the corner, and a 0.19 m blade at a 0.34 m hub swept straight through
+   it. The props are the loudest part of the silhouette and they must not cut the
+   body. */
+#define RG_DRONE_BLADE_RADIUS 0.18f
 /* Chord and thickness of a thin glass-fibre prop at that diameter. The chord is
    what makes the disc read as a blade rather than a bar at 1440p. */
 #define RG_DRONE_BLADE_CHORD 0.03f
@@ -59,8 +65,8 @@
    carries a 4.6 kg airframe's bending moment without looking like a stick, and
    0.03 m of overlap (0.015 m per end) closes the seam against the hull and the
    nacelle without a gap at any tolerance. */
-#define RG_DRONE_ARM_WIDTH 0.055f
-#define RG_DRONE_ARM_HEIGHT 0.05f
+#define RG_DRONE_ARM_WIDTH 0.062f
+#define RG_DRONE_ARM_HEIGHT 0.054f
 #define RG_DRONE_ARM_SOCKET 0.03f
 /* The arm root sits half way out to the hub, inside the hull footprint: a root at
    the hull edge would leave the corner of the box floating beside the arm. The arm
@@ -72,7 +78,7 @@
    top face. The blade plane sits on the bell's top face, which lifts the discs
    15 mm clear of the hull's top plate: at hub height the inner half of every blade
    would be buried inside the hull. */
-#define RG_DRONE_NACELLE_RADIUS 0.045f
+#define RG_DRONE_NACELLE_RADIUS 0.040f
 #define RG_DRONE_NACELLE_HEIGHT 0.06f
 #define RG_DRONE_BLADE_LIFT (RG_DRONE_NACELLE_HEIGHT * 0.5f + RG_DRONE_BLADE_THICKNESS * 0.5f)
 
@@ -91,26 +97,31 @@
 /* Camera pods: a 0.05 m gimbal ball per feed with a 0.026 m lens disc on its face.
    The disc clears the pod by half its own thickness, so the lens is a visible ring
    of glass rather than a coplanar z-fighting face. */
-#define RG_DRONE_POD_RADIUS 0.034f
+#define RG_DRONE_POD_RADIUS 0.028f
 #define RG_DRONE_POD_LENGTH 0.05f
-#define RG_DRONE_POD_LENS_RADIUS 0.026f
+#define RG_DRONE_POD_LENS_RADIUS 0.021f
 #define RG_DRONE_POD_LENS_THICKNESS 0.006f
 
 /* Status lamps: 0.026 m spheres set 0.045 m in from the hull corners and sunk
    0.004 m, so each reads as a lamp lens in the plate and not a floating ball. */
-#define RG_DRONE_LAMP_RADIUS 0.013f
+#define RG_DRONE_LAMP_RADIUS 0.010f
 #define RG_DRONE_LAMP_INSET 0.045f
-#define RG_DRONE_LAMP_SINK 0.004f
+#define RG_DRONE_LAMP_SINK 0.007f
 
 /* Scanner. The drum is a 0.148 m housing lifted clear of the hull on two gimbal
    cheeks; the lens band's 0.09 m radius is not arbitrary: it puts the band's front
    surface exactly on the lens point the module reports (mount - 0.09 m in z), so
    the scanner's optical axis starts on the geometry instead of inside it. */
-#define RG_DRONE_SCANNER_DRUM_RADIUS 0.074f
-#define RG_DRONE_SCANNER_DRUM_HEIGHT 0.082f
+#define RG_DRONE_SCANNER_DRUM_RADIUS 0.080f
+#define RG_DRONE_SCANNER_DRUM_HEIGHT 0.092f
 #define RG_DRONE_SCANNER_DRUM_RISE 0.022f
-#define RG_DRONE_SCANNER_BAND_RADIUS 0.09f
-#define RG_DRONE_SCANNER_BAND_HEIGHT 0.022f
+#define RG_DRONE_SCANNER_BAND_RADIUS 0.083f
+#define RG_DRONE_SCANNER_BAND_HEIGHT 0.024f
+/* The window sits in the drum's upper third, not at its base: a saturated collar at
+   the bottom read as a paint tin, a dark glass band high up reads as a sensor. */
+#define RG_DRONE_SCANNER_BAND_RISE 0.050f
+#define RG_DRONE_SCANNER_DOME_RADIUS 0.062f
+#define RG_DRONE_SCANNER_DOME_HEIGHT 0.030f
 #define RG_DRONE_SCANNER_LENS_OFFSET 0.09f
 #define RG_DRONE_SCANNER_CHEEK_X 0.05f
 #define RG_DRONE_SCANNER_CHEEK_THICKNESS 0.016f
@@ -124,16 +135,22 @@
 /* Turret. A 0.09 m yoke takes the gimbal bearings, a 0.072 m magazine block holds
    the rounds against the deck behind it, and a 0.016 m barrel reaches the muzzle
    brake whose front face is the muzzle point the module fires from. */
-#define RG_DRONE_TURRET_YOKE 0.09f
-#define RG_DRONE_TURRET_YOKE_HEIGHT 0.05f
-#define RG_DRONE_TURRET_MAGAZINE 0.072f
+#define RG_DRONE_TURRET_YOKE 0.115f
+#define RG_DRONE_TURRET_YOKE_HEIGHT 0.055f
+#define RG_DRONE_TURRET_MAGAZINE 0.085f
 #define RG_DRONE_TURRET_MAGAZINE_DEPTH 0.09f
 #define RG_DRONE_TURRET_MAGAZINE_Z 0.09f
-#define RG_DRONE_TURRET_BARREL_RADIUS 0.016f
-#define RG_DRONE_TURRET_BRAKE_RADIUS 0.026f
-#define RG_DRONE_TURRET_BRAKE_LENGTH 0.045f
-#define RG_DRONE_TURRET_MUZZLE_DROP 0.02f
-#define RG_DRONE_TURRET_MUZZLE_REACH 0.30f
+/* 24 mm bore shroud on a 0.34 m barrel: at 1440p a 16 mm barrel disappeared between
+   the skid legs and the whole module read as a grey crate. */
+#define RG_DRONE_TURRET_BARREL_RADIUS 0.024f
+#define RG_DRONE_TURRET_BRAKE_RADIUS 0.034f
+#define RG_DRONE_TURRET_BRAKE_LENGTH 0.05f
+/* Zero: the barrel is the gun line. A visually depressed barrel made the drawn
+   muzzle and the point the module fires from disagree by 50 mm, which started every
+   shot that far off the crosshair. The barrel reaches past the nose instead, which
+   is what breaks the silhouette. */
+#define RG_DRONE_TURRET_MUZZLE_DROP 0.0f
+#define RG_DRONE_TURRET_MUZZLE_REACH RG_DRONE_MUZZLE_REACH
 
 /* A camera's lens point, relative to the mount, along the boresight. */
 #define RG_DRONE_POD_LENS_OFFSET                                                                    \
@@ -506,9 +523,23 @@ static void build_scanner(const rg_drone *drone, rg_drone_geometry *out)
 
 	part = push_part(out, RG_DRONE_PART_CYLINDER, RG_DRONE_MATERIAL_LENS);
 	if (part) {
-		part->transform.position = base;
+		part->transform.position =
+			rg_v3_add(base, rg_v3(0.0f, RG_DRONE_SCANNER_BAND_RISE, 0.0f));
 		part->radius = RG_DRONE_SCANNER_BAND_RADIUS;
 		part->height = RG_DRONE_SCANNER_BAND_HEIGHT;
+		part->requires = RG_DRONE_MODULE_SCANNER;
+	}
+
+	/* Dome cap: a drum with a flat lid has no top, so the eye reads it as a bin. */
+	part = push_part(out, RG_DRONE_PART_CONE, RG_DRONE_MATERIAL_ARM);
+	if (part) {
+		part->transform.position =
+			rg_v3_add(base, rg_v3(0.0f, RG_DRONE_SCANNER_DRUM_RISE +
+							    RG_DRONE_SCANNER_DRUM_HEIGHT * 0.5f +
+							    RG_DRONE_SCANNER_DOME_HEIGHT * 0.5f,
+					      0.0f));
+		part->radius = RG_DRONE_SCANNER_DOME_RADIUS;
+		part->height = RG_DRONE_SCANNER_DOME_HEIGHT;
 		part->requires = RG_DRONE_MODULE_SCANNER;
 	}
 
@@ -562,6 +593,20 @@ static void build_turret(const rg_drone *drone, rg_drone_geometry *out)
 		part->transform.position = rg_v3(base.x, base.y, base.z + RG_DRONE_TURRET_MAGAZINE_Z);
 		part->size = rg_v3(RG_DRONE_TURRET_MAGAZINE, RG_DRONE_TURRET_MAGAZINE,
 				   RG_DRONE_TURRET_MAGAZINE_DEPTH);
+		part->requires = RG_DRONE_MODULE_TURRET;
+	}
+
+	/* Yoke cheeks: the barrel has to hang in a cradle, or the module still reads as a
+	   box with a stick poking out of it. */
+	for (int side = -1; side <= 1; side += 2) {
+		part = push_part(out, RG_DRONE_PART_BOX, RG_DRONE_MATERIAL_ARM);
+		if (!part) {
+			return;
+		}
+		part->transform.position =
+			rg_v3(base.x + (float)side * RG_DRONE_TURRET_YOKE * 0.5f, muzzle_y,
+			      base.z - 0.010f);
+		part->size = rg_v3(0.014f, RG_DRONE_TURRET_YOKE_HEIGHT * 0.9f, 0.055f);
 		part->requires = RG_DRONE_MODULE_TURRET;
 	}
 
