@@ -3,6 +3,11 @@ name: Release
 on:
   push:
     branches: [main]
+  # Reconcile: every quarter hour, if main's head carries no release tag, publish
+  # it. This is what makes "never zero releases" true even when the run that
+  # watched a merge is cancelled, or a landing happened without one.
+  schedule:
+    - cron: "*/15 * * * *"
   workflow_dispatch:
     inputs:
       ref_sha:
@@ -27,7 +32,7 @@ jobs:
     # Push runs are started for feature-branch pushes on this repository even
     # though the trigger names main, so the branch is checked again here: only
     # main's own pushes, and dispatches, publish anything.
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -58,6 +63,14 @@ jobs:
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "already released: $(git tag --points-at "$target" | grep -E '^v[0-9]' | head -n 1)"
             exit 0
+          fi
+          # Only the commit main points at is published as the latest release; an
+          # older one still ships, so no merge goes without a release, but it
+          # never displaces the newest build in the updater's view.
+          if [ "$target" = "$(git rev-parse FETCH_HEAD)" ]; then
+            echo "latest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "latest=false" >> "$GITHUB_OUTPUT"
           fi
           echo "skip=false" >> "$GITHUB_OUTPUT"
           echo "releasing $target"
@@ -172,6 +185,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           PREVIOUS: ${{ steps.version.outputs.previous }}
           TARGET: ${{ inputs.ref_sha || github.sha }}
+          LATEST: ${{ steps.guard.outputs.latest }}
         run: |
           set -euo pipefail
           notes="$(mktemp)"

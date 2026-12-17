@@ -118,6 +118,19 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
         run: |
           set -uo pipefail
+          # The event payload is frozen when the run starts, so ask the pull
+          # request where it points now: a run that began against main can still
+          # finish after the pull request was retargeted at another branch, and
+          # merging that would put the work into a branch main has never seen.
+          live="$(gh api "repos/$REPO/pulls/$PR" --jq '[.base.ref, (.draft|tostring), .state] | @tsv')"
+          base="$(printf '%s' "$live" | cut -f1)"
+          draft="$(printf '%s' "$live" | cut -f2)"
+          state="$(printf '%s' "$live" | cut -f3)"
+          echo "pull request #$PR: base=$base draft=$draft state=$state"
+          if [ "$state" != "open" ] || [ "$draft" != "false" ] || [ "$base" != "main" ]; then
+            echo "not a ready pull request based on main; leaving it alone"
+            exit 0
+          fi
           # Idempotent: a second run for the same PR (a new push, a re-run) is
           # not an error if auto-merge is already enabled or the PR has landed.
           already() {
@@ -162,8 +175,11 @@ jobs:
             sleep 5
           done
           if [ "${merged:-false}" != "true" ]; then
-            echo "pull request #$PR has not merged yet; nothing to release"
-            exit 0
+            # Reporting success here would be a landing that ships no release and
+            # looks fine. Fail so it is visible; the reconcile run in release.yml
+            # picks the commit up within the quarter hour either way.
+            echo "pull request #$PR never merged within five minutes" >&2
+            exit 1
           fi
           merge_sha="$(gh api "repos/$REPO/pulls/$PR" --jq '.merge_commit_sha')"
           # Release what main points at, not the commit this pull request happened
