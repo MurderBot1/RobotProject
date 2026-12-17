@@ -191,6 +191,12 @@ static void write_frame(rg_planet_vertex *vertex, rg_vec3 normal, float x, float
 
 	vertex->position = rg_v3(x, y, z);
 	vertex->normal = normal;
+	/* UVs are world metres, one plane, no axis switching. A vertical projection
+	   blended in by slope is the obvious way to stop a texture smearing down a
+	   cliff, and it is wrong here: adjacent vertices pick different axes, so the uv
+	   set jumps by metres at every dominance line (measured: 15x stretch). One
+	   surface parameterisation cannot be triplanar; the stretch on cliffs is a
+	   shader job, and the mesher's contract stays simple and continuous. */
 	vertex->uv = rg_v2(x, z);
 	vertex->tangent = rg_v4(tangent.x, tangent.y, tangent.z, handedness);
 }

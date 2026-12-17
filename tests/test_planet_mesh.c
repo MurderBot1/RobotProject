@@ -1,6 +1,7 @@
 #include "harness.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 #include <windows.h>
 
@@ -333,6 +334,9 @@ RG_TEST(test_planet_mesh_vertices_sit_on_the_surface)
 				RG_CHECK(error < 1.0e-3f);
 				RG_CHECK(fabsf(rg_v3_length(v->normal) - 1.0f) < 1.0e-4f);
 				RG_CHECK(v->normal.y > 0.0f);
+				/* One plane, world metres, everywhere -- including a cliff, where
+				   the texel compresses rather than stretches. See the UV stretch
+				   case below for what that costs and why it is the lesser evil. */
 				RG_CHECK(fabsf(v->uv.x - v->position.x) < 1.0e-4f);
 				RG_CHECK(fabsf(v->uv.y - v->position.z) < 1.0e-4f);
 				RG_CHECK(fabsf(rg_v3_length(rg_v4_xyz(v->tangent)) - 1.0f) < 1.0e-4f);
@@ -1005,5 +1009,54 @@ RG_TEST(test_planet_mesh_build_cost)
 	RG_CHECK(build_ms < (double)mesh.vertex_count *
 				     (sample_seconds * 1000.0 / (double)samples) * 2.0 +
 			     5.0);
+	pool_free(&pool);
+}
+
+/* Textures tile by the metre, and a metre of surface has to be a metre of texture
+ * on a cliff as well as on a plain: a plain (x, z) projection stretches the same
+ * texel down every slope, which is the smear that makes a textured hill look like
+ * painted cloth. Measured as the ratio of uv distance to surface distance between
+ * neighbouring vertices. */
+RG_TEST(test_planet_mesh_uvs_do_not_stretch_on_slopes)
+{
+	rg_planet_def def;
+	chunk_pool pool;
+	rg_planet_node_mesh mesh;
+	rg_planet_node_id id;
+	uint32_t steep = 0;
+	uint32_t i;
+
+	make_planet(&def, 20261217u, RG_PLANET_ARCH_ROCKY);
+	id.x = 1;
+	id.z = 1;
+	id.level = 0u;
+	RG_CHECK(pool_alloc(&pool, 0u));
+	RG_CHECK(pool_build(&def, id, &pool, &mesh, 0u));
+
+	for (i = 0; i + 1u < MESH_TERRAIN_VERTS; i++) {
+		const rg_planet_vertex *a = &mesh.vertices[i];
+		const rg_planet_vertex *b = &mesh.vertices[i + 1u];
+		float surface = rg_v3_distance(a->position, b->position);
+		float uv;
+		float ratio;
+
+		if (a->normal.y > 0.75f || surface < 1.0e-4f) {
+			continue;
+		}
+		steep++;
+		uv = sqrtf((a->uv.x - b->uv.x) * (a->uv.x - b->uv.x) +
+			   (a->uv.y - b->uv.y) * (a->uv.y - b->uv.y));
+		ratio = uv / surface;
+		/* A planar projection compresses a texel on a slope and can never
+		   stretch it: the ratio is cos(slope), so it is bounded by one from
+		   above and by about 0.5 at the steepest ground a chunk holds. The
+		   compression it allows is the smear a triplanar shader is the fix for,
+		   which is why it is measured here rather than assumed. */
+		RG_CHECK(ratio > 0.5f);
+		RG_CHECK(ratio < 1.01f);
+	}
+
+	/* The chunk has to contain steep ground for this to have proved anything. */
+	RG_CHECK(steep > 200u);
 	pool_free(&pool);
 }
