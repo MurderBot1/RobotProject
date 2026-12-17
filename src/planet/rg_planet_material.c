@@ -49,7 +49,7 @@ static void material_for_biome(const rg_planet_def *def, rg_planet_biome biome,
 	out->desc.roughness_base = 0.8f;
 	out->desc.metallic_base = 0.0f;
 	out->desc.detail_strength = 1.0f;
-	out->tile_metres = 8.0f;
+	out->tile_metres = 18.0f;
 
 	switch (biome) {
 	case RG_BIOME_REGOLITH:
@@ -59,17 +59,17 @@ static void material_for_biome(const rg_planet_def *def, rg_planet_biome biome,
 		out->desc.color_b = palette->rock_light;
 		out->desc.scale = 1.6f;
 		out->desc.detail_strength = 1.15f;
-		out->tile_metres = 6.0f;
+		out->tile_metres = 16.0f;
 		break;
 	case RG_BIOME_DUST:
 		/* Wind-rippled sand: fine sand grain with a clear direction. */
 		out->desc.kind = RG_TEXGEN_SAND;
 		/* A sand grain is a colour difference, not a shader trick: the pale tops of
 		   ripples against the shaded troughs. */
-		out->desc.color_a = rg_v3_scale(palette->dust, 0.62f);
+		out->desc.color_a = rg_v3_scale(palette->dust, 0.78f);
 		out->desc.color_b = rg_v3_lerp(palette->dust, palette->salt, 0.40f);
 		out->desc.scale = 1.2f;
-		out->tile_metres = 10.0f;
+		out->tile_metres = 22.0f;
 		out->desc.roughness_base = 0.92f;
 		break;
 	case RG_BIOME_SALT:
@@ -78,36 +78,36 @@ static void material_for_biome(const rg_planet_def *def, rg_planet_biome biome,
 		out->desc.color_a = palette->salt;
 		out->desc.color_b = rg_v3_lerp(palette->salt, palette->soil, 0.35f);
 		out->desc.scale = 2.2f;
-		out->tile_metres = 7.0f;
+		out->tile_metres = 14.0f;
 		break;
 	case RG_BIOME_BASALT:
 		/* Glassy volcanic rock: the rock generator, dark and tight. */
 		out->desc.kind = RG_TEXGEN_ALBEDO;
-		out->desc.color_a = rg_v3_scale(palette->rock_deep, 0.55f);
+		out->desc.color_a = rg_v3_scale(palette->rock_deep, 0.72f);
 		out->desc.color_b = rg_v3_lerp(palette->rock_deep, palette->rock_light, 0.75f);
 		out->desc.scale = 2.6f;
 		out->desc.roughness_base = 0.55f;
 		out->desc.metallic_base = 0.10f;
-		out->tile_metres = 5.0f;
+		out->tile_metres = 12.0f;
 		break;
 	case RG_BIOME_MOSS:
 		/* Ground cover: the grass generator, tinted by the flora palette. */
 		out->desc.kind = RG_TEXGEN_GRASS;
 		/* Ground cover is dark under the mat and bright at the tips; a single flora
 		   colour at both ends is a green wash. */
-		out->desc.color_a = rg_v3_scale(rg_v3_lerp(palette->soil, palette->flora_b, 0.35f), 0.60f);
+		out->desc.color_a = rg_v3_scale(rg_v3_lerp(palette->soil, palette->flora_b, 0.35f), 0.74f);
 		out->desc.color_b = rg_v3_lerp(palette->flora_b, palette->salt, 0.25f);
 		out->desc.scale = 1.8f;
-		out->tile_metres = 4.0f;
+		out->tile_metres = 10.0f;
 		out->desc.roughness_base = 0.86f;
 		break;
 	case RG_BIOME_FUNGAL:
 		/* Spore mats, lit from within. */
 		out->desc.kind = RG_TEXGEN_GLOW;
-		out->desc.color_a = rg_v3_scale(palette->flora_a, 0.45f);
-		out->desc.color_b = rg_v3_lerp(palette->flora_a, palette->flora_b, 0.85f);
+		out->desc.color_a = rg_v3_scale(palette->flora_a, 0.55f);
+		out->desc.color_b = rg_v3_lerp(palette->flora_a, palette->salt, 0.55f);
 		out->desc.scale = 1.4f;
-		out->tile_metres = 5.0f;
+		out->tile_metres = 12.0f;
 		break;
 	case RG_BIOME_CRYSTAL:
 		/* Shards: the glow generator over rock, with the emissive palette. */
@@ -117,7 +117,7 @@ static void material_for_biome(const rg_planet_def *def, rg_planet_biome biome,
 		out->desc.scale = 2.0f;
 		out->desc.roughness_base = 0.35f;
 		out->desc.metallic_base = 0.25f;
-		out->tile_metres = 6.0f;
+		out->tile_metres = 16.0f;
 		break;
 	case RG_BIOME_ICE:
 		/* Packed snow and ice: pale, smooth, tight detail. */
@@ -127,7 +127,7 @@ static void material_for_biome(const rg_planet_def *def, rg_planet_biome biome,
 		out->desc.scale = 3.0f;
 		out->desc.roughness_base = 0.30f;
 		out->desc.metallic_base = 0.05f;
-		out->tile_metres = 5.0f;
+		out->tile_metres = 12.0f;
 		break;
 	case RG_BIOME_COUNT:
 	default:
