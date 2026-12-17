@@ -1,7 +1,11 @@
 name: CI
 
+# ready_for_review is explicit: the default pull_request event types do not
+# include it, so a draft that is later marked ready would never start a run and
+# the auto-merge job would never see it.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 
