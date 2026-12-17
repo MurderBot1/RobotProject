@@ -210,21 +210,28 @@ fixed-step contract.
 
 ## Audio
 
-Three voices driven from telemetry, all synthetic through `rg_synth_patch_*`:
+`src/rover/rg_rover_audio.{h,c}` is the sound design: it watches the model once per
+fixed tick and reports four continuous voices and two events to a sink. The game's
+sink builds an `rg_synth_patch` per voice and plays the events; the tests' sink
+records them, so the whole sound is provable without a device. Nothing is sampled.
 
-- **Motor**: a saw plus a second saw detuned by 7 cents at the average wheel speed,
-  through a one-pole low-pass whose cutoff follows load. Six motors are one voice; six
-  slightly detuned voices would beat against each other and cost six slots.
-- **Gravel**: filtered white noise gated by total wheel slip speed, band-passed between
-  400 Hz and 3 kHz, panned to the wheel doing the most slipping. Its level is the
-  honest output of the friction model, not a speed lookup.
-- **Suspension**: a short noise burst on a bump-stop hit, scaled by impact speed, on
-  the SFX bus with a 40 ms attack so it reads as a thump.
+- **Motor**, 46 Hz base: one voice, not six. Its pitch follows the mean spin of the
+  *loaded* wheels — an unloaded wheel spins up freely and would drag the pitch with
+  it, which is the wrong story. Gain is idle plus throttle plus a load term, so the
+  rover is audibly running while parked and audibly working when it climbs.
+- **Gravel**, 210 Hz base: level is total slip times the ground's coarseness times a
+  speed gate, so a rover at walking pace on dust is nearly silent and the same speed
+  on scree is the loudest thing in the frame. Coarseness comes from the tyre model's
+  own grip, so the sound cannot drift away from the physics.
+- **Brake**, 900 Hz base: only while it is actually slowing the rover.
+- **Servo**, 320 Hz base: only while the steering rack is travelling.
+- **Thump / impact**: events on the rising edge of a bump-stop hit, scaled by
+  compression rate, with hysteresis — one thump per landing rather than a clatter for
+  as long as the suspension is loaded.
 
-The rover's world position feeds `rg_mixer_play` so distance and doppler come from the
-mixer, and switching into it moves the ears with it. The model already exposes what
-those voices need: `speed`, `slip_speed`, `bump_impact`, per-wheel `spin`,
-`normal_load`, `surface` and `friction_usage`.
+The rover's world position rides on every voice so the mixer supplies distance and
+doppler, and the view's listener (from the rover's own camera, cell §11.4) is what
+makes that mean anything.
 
 ## What is deliberately not here
 
@@ -263,6 +270,12 @@ nodes' vertices are transformed and merged into one buffer with tangents and a b
 box, and the result is handed to the asset layer like any other procedural mesh. The
 composition runs on an arena with a scratch arena it wipes per part, so it allocates
 nothing that has to be freed.
+
+The sound has its own five cases in `tests/test_rover_audio.c`, through a recording
+sink: silence at rest with the motors idling, pitch and gain rising with the wheels,
+tyre noise louder and brighter on rock than on dust at the same speed, one thump per
+landing and none afterwards, and a bit-identical voice and event stream over 240 ticks
+of driving.
 
 ## Proof
 
