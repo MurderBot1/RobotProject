@@ -197,6 +197,10 @@ static void arm(rg_robot_body *body, rg_side side)
 		     S(0.0f, -0.055f, -0.19f), rot_x(RG_HALF_PI), fp);
 		push(body, RG_PRIM_CONE, RG_ROBOT_MAT_TRIM, hand, S(0.056f, 0.09f, 0.0f),
 		     S(0.0f, -0.055f, -0.34f), rot_x(-RG_HALF_PI), fp);
+		/* The bore: a dark recess inside the trim mouth, so the muzzle reads as a
+		   hole with depth from the front rather than a plate on the end. */
+		push(body, RG_PRIM_CYLINDER, RG_ROBOT_MAT_ACTUATOR, hand, S(0.038f, 0.10f, 0.0f),
+		     S(0.0f, -0.055f, -0.31f), rot_x(RG_HALF_PI), fp);
 		push(body, RG_PRIM_TORUS, RG_ROBOT_MAT_EMITTER, hand, S(0.050f, 0.012f, 0.0f),
 		     S(0.0f, -0.055f, -0.30f), rot_x(RG_HALF_PI), fp | RG_PART_FLAG_EMISSIVE);
 	} else {
@@ -210,6 +214,8 @@ static void arm(rg_robot_body *body, rg_side side)
 		     S(0.0f, -0.24f, -0.08f), rot_x(RG_PI * 0.5f), fp);
 		push(body, RG_PRIM_CONE, RG_ROBOT_MAT_TRIM, fore, S(0.038f, 0.07f, 0.0f),
 		     S(0.0f, -0.24f, -0.52f), rot_x(-RG_PI * 0.5f), fp);
+		push(body, RG_PRIM_CYLINDER, RG_ROBOT_MAT_ACTUATOR, fore, S(0.023f, 0.08f, 0.0f),
+		     S(0.0f, -0.24f, -0.49f), rot_x(RG_PI * 0.5f), fp);
 		for (int i = 0; i < 3; ++i) {
 			push(body, RG_PRIM_BOX, RG_ROBOT_MAT_ACTUATOR, fore, S(0.11f, 0.012f, 0.10f),
 			     S(0.0f, -0.05f - 0.04f * (float)i, -0.02f), NO_ROT, fp);
