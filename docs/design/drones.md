@@ -171,8 +171,25 @@ the flight model.
 Thruster audio is one voice per drone, driven by `rg_synth_patch_thruster` with
 the fundamental frequency and amplitude derived from the mean rotor speed and the
 rotor differential, plus the doppler from the drone's velocity. The module emits
-the parameters (`rg_drone_audio`) and the audio adapter feeds the mixer, so the
+the parameters (`rg_drone_audio`) and `rg_drone_voices` feeds the mixer, so the
 synthesis path stays device-free and testable.
+
+One voice, not four: the rotors sit inside 0.34 m, which no listen range the
+player hears them from can resolve into separate sources, and the differential
+between them already reaches the patch as `noise_mix`.
+
+The mixer has no per-voice parameter automation — a voice's patch is fixed when it
+starts — so a continuous rotor level cannot be retuned mid-voice. `rg_drone_voices`
+therefore quantises the mean rotor throttle into eight levels and starts a new
+voice only when the bucket changes. The outgoing voice is stopped, which runs the
+patch's 0.12 s release while the replacement attacks over 0.03 s, so a level change
+is a crossfade and the mixer never holds more than the two voices of a transition.
+The bucket is the only reason a drone restarts its voice: a held level costs
+nothing, and the rig was written this way rather than adding automation to the
+mixer because `rg_mixer.c` belongs to ROBO-5 and a per-voice retune would need
+phase-continuous re-derivation inside the render thread. If ROBO-5 later adds
+`rg_mixer_set_voice_patch`, the bucket in `rg_drone_voice_level` is the one line
+that would change.
 
 ## 7. What is proven headless
 

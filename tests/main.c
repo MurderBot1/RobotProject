@@ -91,6 +91,14 @@ int main(void)
 	RG_RUN(test_drone_views_register_four_feeds);
 	RG_RUN(test_drone_views_switch_is_a_view_switch);
 	RG_RUN(test_drone_views_track_the_airframe);
+	RG_RUN(test_drone_audio_level_tracks_rotor_speed);
+	RG_RUN(test_drone_audio_is_silent_with_rotors_stopped);
+	RG_RUN(test_drone_audio_speaks_when_the_rotors_spin);
+	RG_RUN(test_drone_audio_gets_quieter_with_distance);
+	RG_RUN(test_drone_audio_restarts_only_on_a_level_change);
+	RG_RUN(test_drone_audio_shutdown_and_detach_release_the_voice);
+	RG_RUN(test_drone_audio_caps_the_number_of_drones);
+	RG_RUN(test_drone_audio_is_deterministic);
 
 	/* Scanner and turret module states */
 	RG_RUN(test_drone_module_states_are_four);

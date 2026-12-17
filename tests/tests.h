@@ -89,6 +89,15 @@ void test_drone_views_register_four_feeds(void);
 void test_drone_views_switch_is_a_view_switch(void);
 void test_drone_views_track_the_airframe(void);
 
+void test_drone_audio_level_tracks_rotor_speed(void);
+void test_drone_audio_is_silent_with_rotors_stopped(void);
+void test_drone_audio_speaks_when_the_rotors_spin(void);
+void test_drone_audio_gets_quieter_with_distance(void);
+void test_drone_audio_restarts_only_on_a_level_change(void);
+void test_drone_audio_shutdown_and_detach_release_the_voice(void);
+void test_drone_audio_caps_the_number_of_drones(void);
+void test_drone_audio_is_deterministic(void);
+
 /* Scanner and turret module states */
 void test_drone_module_states_are_four(void);
 void test_drone_scanner_sweeps_and_reports(void);
