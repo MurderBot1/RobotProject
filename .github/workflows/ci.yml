@@ -60,7 +60,11 @@ jobs:
 
       - name: Generate makefiles
         shell: msys2 {0}
-        run: ./_tools/premake5.exe gmake2
+        run: |
+          # Objects and archives start empty, so a renamed source can never carry
+          # a stale object into a green run.
+          rm -rf build/obj
+          ./_tools/premake5.exe gmake2
 
       - name: Build Debug
         shell: msys2 {0}

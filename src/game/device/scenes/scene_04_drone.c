@@ -1,0 +1,92 @@
+#include "game.h"
+
+/* Three framings of the drone airframe, which the demo spawns above the origin.
+   The scene owns the camera and the sky; the drone thread keeps the content. */
+
+/* Three framings of the same airframe: a hero three-quarter with both modules
+   fitted, an underside that shows the turret, and a close pass on the module
+   decks. Anchors are heights above the terrain at that point. */
+
+static const rg_demo_sky drone_sky_three_quarter = {
+	.elevation_deg = 42.0f,
+	.azimuth_deg = 205.0f,
+	.sun_color = { 1.0f, 0.95f, 0.88f },
+	.sun_intensity = 2.4f,
+	.zenith = { 0.16f, 0.32f, 0.62f },
+	.horizon = { 0.74f, 0.82f, 0.92f },
+	.ground = { 0.30f, 0.27f, 0.24f },
+	.rayleigh = 1.0f,
+	.turbidity = 2.0f,
+	.cloud_coverage = 0.25f,
+	.exposure = 1.15f,
+	.fog_density = 0.0f,
+};
+
+static const rg_demo_sky drone_sky_underside = {
+	.elevation_deg = 34.0f,
+	.azimuth_deg = 150.0f,
+	.sun_color = { 1.0f, 0.93f, 0.86f },
+	.sun_intensity = 2.1f,
+	.zenith = { 0.15f, 0.30f, 0.60f },
+	.horizon = { 0.72f, 0.80f, 0.90f },
+	.ground = { 0.30f, 0.27f, 0.24f },
+	.rayleigh = 1.0f,
+	.turbidity = 2.0f,
+	.cloud_coverage = 0.25f,
+	.exposure = 1.10f,
+	.fog_density = 0.0f,
+};
+
+static const rg_demo_sky drone_sky_modules = {
+	.elevation_deg = 48.0f,
+	.azimuth_deg = 230.0f,
+	.sun_color = { 1.0f, 0.96f, 0.90f },
+	.sun_intensity = 2.6f,
+	.zenith = { 0.16f, 0.32f, 0.62f },
+	.horizon = { 0.74f, 0.82f, 0.92f },
+	.ground = { 0.30f, 0.27f, 0.24f },
+	.rayleigh = 1.0f,
+	.turbidity = 2.0f,
+	.cloud_coverage = 0.25f,
+	.exposure = 1.20f,
+	.fog_density = 0.0f,
+};
+
+static void drone_frame_three_quarter(rg_gfx_frame *frame)
+{
+	rg_demo_scene_sky(frame, &drone_sky_three_quarter);
+	rg_demo_scene_aim(frame, rg_v3(1.35f, 6.15f, 2.05f), rg_v3(0.0f, 3.0f, 0.0f), 50.0f);
+}
+
+static void drone_frame_underside(rg_gfx_frame *frame)
+{
+	rg_demo_scene_sky(frame, &drone_sky_underside);
+	rg_demo_scene_aim(frame, rg_v3(1.05f, 4.85f, 1.55f), rg_v3(0.0f, 3.15f, 0.0f), 50.0f);
+}
+
+static void drone_frame_modules(rg_gfx_frame *frame)
+{
+	rg_demo_scene_sky(frame, &drone_sky_modules);
+	rg_demo_scene_aim(frame, rg_v3(0.62f, 4.30f, 0.80f), rg_v3(0.0f, 3.05f, 0.0f), 45.0f);
+}
+
+RG_DEMO_SCENE(drone_three_quarter) = {
+	.name = "drone-three-quarter",
+	.frame = drone_frame_three_quarter,
+	.draw = NULL,
+	.reset = NULL,
+};
+
+RG_DEMO_SCENE(drone_underside) = {
+	.name = "drone-underside",
+	.frame = drone_frame_underside,
+	.draw = NULL,
+	.reset = NULL,
+};
+
+RG_DEMO_SCENE(drone_modules) = {
+	.name = "drone-modules",
+	.frame = drone_frame_modules,
+	.draw = NULL,
+	.reset = NULL,
+};

@@ -98,7 +98,11 @@ typedef struct {
 } rg_texture_gen_desc;
 
 typedef struct {
-	/* Terrain chunk: square patch of heightfield, centred on origin. */
+	/* Terrain chunk: square patch of heightfield, centred on origin. Every field
+	   of rg_terrain_params the surface is built from is here as well: a desc that
+	   could not carry one of them would describe a different surface from the one
+	   rg_terrain_height returns, and anything anchored to that height -- props,
+	   props' shadows, a camera -- would sit above or below the drawn ground. */
 	float origin_x;
 	float origin_z;
 	float size;	  /* metres across */
@@ -110,6 +114,7 @@ typedef struct {
 	int octaves;
 	float ridged_mix;
 	float warp;
+	float base_height;
 } rg_terrain_chunk_desc;
 
 typedef struct {
@@ -130,6 +135,19 @@ typedef struct {
 
 float rg_terrain_height(const rg_terrain_params *params, float x, float z);
 rg_vec3 rg_terrain_normal(const rg_terrain_params *params, float x, float z);
+
+/* The params a chunk is built from: the scene's params with the chunk's own
+   fields applied. The generator and rg_terrain_mesh_height both go through this,
+   so the surface a mesh is made of and the surface a sampler reads back cannot
+   drift apart. */
+void rg_terrain_chunk_params(const rg_terrain_chunk_desc *desc,
+			     const rg_terrain_params *params, rg_terrain_params *out);
+/* The height the chunk *mesh* has at a world point: the triangle interpolation
+   the drawn grid performs, not the analytic field. A prop placed here sits on
+   the ground that is drawn, at the cost of up to half a cell of the field's own
+   detail, which the mesh does not have either. */
+float rg_terrain_mesh_height(const rg_terrain_chunk_desc *desc,
+			     const rg_terrain_params *params, float x, float z);
 
 /* --- lifecycle --- */
 bool rg_assets_create(rg_assets **out_assets, const rg_assets_config *config,

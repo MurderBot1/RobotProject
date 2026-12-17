@@ -677,6 +677,112 @@ bool rg_mesh_generate_primitive(const rg_primitive_desc *desc, rg_mesh_data *out
 	return builder.vertex_cursor > 0 && builder.index_cursor > 0;
 }
 
+/* The grid the chunk is built on. Shared with rg_terrain_mesh_height so a
+   sampler cannot disagree with the mesh about where the vertices are. */
+static uint32_t chunk_resolution(const rg_terrain_chunk_desc *desc)
+{
+	uint32_t resolution = desc->resolution ? desc->resolution : 32u;
+
+	if (desc->lod >= 16u) {
+		resolution = 1u;
+	} else {
+		resolution >>= desc->lod;
+	}
+	return clamp_count(resolution, 1u, 1024u);
+}
+
+void rg_terrain_chunk_params(const rg_terrain_chunk_desc *desc,
+			     const rg_terrain_params *params, rg_terrain_params *out)
+{
+	if (!desc || !params || !out) {
+		return;
+	}
+
+	*out = *params;
+	if (desc->seed != 0u) {
+		out->seed = desc->seed;
+	}
+	if (desc->amplitude != 0.0f) {
+		out->amplitude = desc->amplitude;
+	}
+	if (desc->frequency != 0.0f) {
+		out->frequency = desc->frequency;
+	}
+	if (desc->octaves > 0) {
+		out->octaves = desc->octaves;
+	}
+	out->ridged_mix = desc->ridged_mix;
+	out->warp = desc->warp;
+	out->base_height = desc->base_height;
+}
+
+float rg_terrain_mesh_height(const rg_terrain_chunk_desc *desc,
+			     const rg_terrain_params *params, float x, float z)
+{
+	rg_terrain_params terrain;
+	uint32_t resolution;
+	int col;
+	int row;
+	float size;
+	float half_size;
+	float step;
+	float local_x;
+	float local_z;
+	float fx;
+	float fz;
+	float h00;
+	float h10;
+	float h01;
+	float h11;
+
+	if (!desc || !params) {
+		return 0.0f;
+	}
+
+	rg_terrain_chunk_params(desc, params, &terrain);
+	resolution = chunk_resolution(desc);
+	size = positive_or(desc->size, 64.0f);
+	half_size = size * 0.5f;
+	step = size / (float)resolution;
+
+	/* World point to grid cell. A point exactly on the far edge belongs to the
+	   last cell, so a sample never falls outside the grid the mesh covers. */
+	local_x = x - desc->origin_x + half_size;
+	local_z = z - desc->origin_z + half_size;
+	col = (int)floorf(local_x / step);
+	row = (int)floorf(local_z / step);
+	if (col < 0) {
+		col = 0;
+	}
+	if (row < 0) {
+		row = 0;
+	}
+	if (col >= (int)resolution) {
+		col = (int)resolution - 1;
+	}
+	if (row >= (int)resolution) {
+		row = (int)resolution - 1;
+	}
+
+	fx = rg_clamp01((local_x - (float)col * step) / step);
+	fz = rg_clamp01((local_z - (float)row * step) / step);
+
+	h00 = rg_terrain_height(&terrain, desc->origin_x - half_size + (float)col * step,
+				desc->origin_z - half_size + (float)row * step);
+	h10 = rg_terrain_height(&terrain, desc->origin_x - half_size + (float)(col + 1) * step,
+				desc->origin_z - half_size + (float)row * step);
+	h01 = rg_terrain_height(&terrain, desc->origin_x - half_size + (float)col * step,
+				desc->origin_z - half_size + (float)(row + 1) * step);
+	h11 = rg_terrain_height(&terrain, desc->origin_x - half_size + (float)(col + 1) * step,
+				desc->origin_z - half_size + (float)(row + 1) * step);
+
+	/* Same split as the index pass: the quad is cut on the (0,0)-(1,1) diagonal. */
+	if (fx + fz <= 1.0f) {
+		return h00 + (h10 - h00) * fx + (h01 - h00) * fz;
+	}
+	return h11 + (h01 - h11) * (1.0f - fx) + (h10 - h11) * (1.0f - fz);
+}
+
 bool rg_mesh_generate_terrain_chunk(const rg_terrain_chunk_desc *desc,
 				    const rg_terrain_params *params, rg_mesh_data *out_data,
 				    rg_arena *arena)
@@ -695,34 +801,13 @@ bool rg_mesh_generate_terrain_chunk(const rg_terrain_chunk_desc *desc,
 		return false;
 	}
 
-	resolution = desc->resolution ? desc->resolution : 32u;
-	if (desc->lod >= 16u) {
-		resolution = 1u;
-	} else {
-		resolution >>= desc->lod;
-	}
-	resolution = clamp_count(resolution, 1u, 1024u);
-
+	resolution = chunk_resolution(desc);
 	size = positive_or(desc->size, 64.0f);
 	half_size = size * 0.5f;
 	step = size / (float)resolution;
 	side = resolution + 1u;
 
-	terrain = *params;
-	if (desc->seed != 0u) {
-		terrain.seed = desc->seed;
-	}
-	if (desc->amplitude != 0.0f) {
-		terrain.amplitude = desc->amplitude;
-	}
-	if (desc->frequency != 0.0f) {
-		terrain.frequency = desc->frequency;
-	}
-	if (desc->octaves > 0) {
-		terrain.octaves = desc->octaves;
-	}
-	terrain.ridged_mix = desc->ridged_mix;
-	terrain.warp = desc->warp;
+	rg_terrain_chunk_params(desc, params, &terrain);
 
 	if (!builder_begin(&builder, out_data, arena, side * side, resolution * resolution * 6u)) {
 		return false;
