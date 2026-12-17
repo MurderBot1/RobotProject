@@ -456,6 +456,42 @@ static void build_hull(const rg_drone *drone, rg_drone_geometry *out)
 		      rg_v3(0.0f, 0.0f, 1.0f));
 }
 
+/* Surface interest on a shell that was reading clean rather than machined: a proud
+   hatch plate on the deck with its own seam, tie-down lugs at the corners, drip rails
+   along the flanks and rubber bumper blocks where a scout drone would actually get
+   knocked about. Judged in the engine at 2560x1440 - the vents and fasteners already
+   there read as specks past 1.5 m, so these are the sizes that survive at frame scale. */
+static void build_shell_details(const rg_drone *drone, rg_drone_geometry *out)
+{
+	const rg_drone_config *c = &drone->config;
+	float deck = c->hull_half_extents.y;
+	float half_x = c->hull_half_extents.x;
+	float half_z = c->hull_half_extents.z;
+
+	emit_box_at(out, RG_DRONE_MATERIAL_HULL, rg_v3(0.0f, deck + 0.007f, 0.02f),
+		    rg_v3(0.150f, 0.014f, 0.190f));
+	emit_box_at(out, RG_DRONE_MATERIAL_ARM, rg_v3(0.0f, deck + 0.015f, 0.02f),
+		    rg_v3(0.118f, 0.004f, 0.156f));
+
+	for (int side = -1; side <= 1; side += 2) {
+		emit_box_at(out, RG_DRONE_MATERIAL_ALLOY,
+			    rg_v3((float)side * 0.155f, deck + 0.004f, 0.02f),
+			    rg_v3(0.030f, 0.016f, 0.030f));
+
+		/* Drip rail down each flank, just under the deck line. */
+		emit_box_at(out, RG_DRONE_MATERIAL_ARM,
+			    rg_v3((float)side * (half_x - 0.002f), -0.008f, 0.0f),
+			    rg_v3(0.010f, 0.014f, half_z * 0.86f));
+
+		for (int end = -1; end <= 1; end += 2) {
+			emit_box_at(out, RG_DRONE_MATERIAL_RUBBER,
+				    rg_v3((float)side * (half_x - 0.010f), 0.0f,
+					  (float)end * (half_z - 0.010f)),
+				    rg_v3(0.022f, 0.052f, 0.022f));
+		}
+	}
+}
+
 static void build_arms(const rg_drone *drone, rg_drone_geometry *out)
 {
 	const rg_drone_config *c = &drone->config;
@@ -846,6 +882,7 @@ void rg_drone_geometry_build(const rg_drone *drone, rg_drone_geometry *out)
 	}
 
 	build_hull(drone, out);
+	build_shell_details(drone, out);
 	build_arms(drone, out);
 	build_rotors(drone, out);
 	build_landing_gear(drone, out);
