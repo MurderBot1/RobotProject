@@ -62,15 +62,20 @@ module never edits it and never conflicts with another branch doing the same:
 
 | Source | Target |
 | --- | --- |
-| `src/win32/**` | the `RobotGame` executable |
+| `src/win32/**` and `src/**/*.rc` | the `RobotGame` executable |
 | `src/gfx/**` except `rg_gfx_math.*` | `rgplatform` (device library) |
-| any path whose name contains `device` | `rgplatform` (device library) |
+| `src/**/device/**`, `src/**/*_device.c`, `src/audio/rg_device.c` | `rgplatform` (device library) |
 | everything else under `src/` | `rgcore` (headless, what the tests link) |
 
 Every directory under `src/` is on the include path, so there is no include list
 to extend either. `rgplatform` exists only while the tree has device sources.
 A device call in headless code fails the `rgtests` link, which is deliberate:
 CI runners have no GPU and no interactive desktop.
+
+Device code is named for its device, not for its subject: `rg_device_state.c`
+under `src/core` is headless and builds into `rgcore`, while
+`src/audio/rg_device.c` is the WASAPI endpoint and builds into `rgplatform`. If
+a module needs a device API, give the file the suffix or the directory.
 
 Run the game with `bin/Release/RobotGame.exe`. Escape closes the window.
 
@@ -90,13 +95,18 @@ non-zero when any check fails.
 
 `tests/main.c` walks a table of cases, and `premake5.lua` writes that table to
 `tests/generated/registry.c` from the test files themselves. A case is any
-function a `tests/test_*.c` file defines as `RG_TEST(name)` or
-`void test_name(void)`. Adding a test file needs no edit to any list — there are
-no lists to edit — and `tests/generated/` is a git-ignored build artefact.
+function a `tests/test_*.c` file defines as `RG_TEST(name)` or as a non-`static`
+`void test_name(void)` / `void test_name()`. Adding a test file needs no edit to
+any list — there are no lists to edit — and `tests/generated/` is a git-ignored
+build artefact. Run `premake5 gmake2` after adding a test file; `make` alone
+does not regenerate the registry.
 
-Two guards keep that from hiding a coverage loss:
+Three guards keep that from hiding a coverage loss:
 
 - `premake5 gmake2` fails when a globbed `tests/test_*.c` contributes no case;
+- `premake5 gmake2` fails when a file defines something that looks like a case
+  (a `test_`-prefixed `void` function) but in a form the registry cannot
+  register, `static` being the common one;
 - the runner refuses to report a green suite when the per-file case counts in
   its table do not add up to the number of registered cases.
 
