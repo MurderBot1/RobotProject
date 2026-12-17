@@ -127,15 +127,28 @@ jobs:
         run: |
           set -euo pipefail
           # A merge performed with GITHUB_TOKEN starts no workflow runs, so the
-          # release is dispatched explicitly against the new main commit.
+          # release is dispatched explicitly against the new main commit, once
+          # that commit is what main points at and the workflow is visible there.
+          main_sha="$TESTED_SHA"
           for _ in $(seq 1 30); do
             main_sha="$(gh api "repos/$REPO/branches/main" --jq .commit.sha)"
-            if [ "$main_sha" != "$TESTED_SHA" ]; then
-              gh workflow run release.yml --repo "$REPO" --ref main -f ref_sha="$main_sha"
+            [ "$main_sha" != "$TESTED_SHA" ] && break
+            sleep 2
+          done
+          if [ "$main_sha" = "$TESTED_SHA" ]; then
+            echo "main never advanced past $TESTED_SHA" >&2
+            exit 1
+          fi
+
+          for attempt in $(seq 1 30); do
+            if gh workflow run release.yml --repo "$REPO" --ref main -f ref_sha="$main_sha" 2>"$RUNNER_TEMP/dispatch.log"; then
               echo "dispatched release.yml for $main_sha"
               exit 0
             fi
-            sleep 2
+            # The workflow file only becomes dispatchable once GitHub has indexed
+            # the merge commit on main; retry until that happens.
+            echo "dispatch attempt $attempt: $(cat "$RUNNER_TEMP/dispatch.log")"
+            sleep 5
           done
-          echo "main never advanced past $TESTED_SHA" >&2
+          echo "could not dispatch release.yml for $main_sha" >&2
           exit 1
