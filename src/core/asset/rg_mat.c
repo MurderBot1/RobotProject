@@ -353,15 +353,15 @@ static void mat_skin_field(const mat_ctx *c, float u, float v, mat_texel *t)
 		float crease_dip = rg_smoothstep_f(0.55f, 0.95f, crease) * meso;
 
 		t->height = 0.55f + (macro - 0.5f) * 0.06f * c->bands.weight[RG_MAT_BAND_MACRO] +
-			    (crease - 0.5f) * 0.07f * c->detail * meso - pore * 0.06f -
+			    (crease - 0.5f) * 0.035f * c->detail * meso - pore * 0.14f -
 			    crease_dip * 0.05f;
 		t->height = rg_clamp01(t->height);
 		/* Glossy where the skin is stretched, matte where oil pools: the pores are the
 		   rough end and the creases hold a little shadow. */
 		t->roughness = mat_byte(rg_clamp01(c->def->roughness + (macro - 0.5f) * 0.16f +
-						   pore * 0.10f + crease_dip * 0.06f));
+						   pore * 0.18f + crease_dip * 0.04f));
 		t->metallic = 0u;
-		t->cavity = mat_byte(rg_clamp01(1.0f - pore * 0.30f - crease_dip * 0.35f -
+		t->cavity = mat_byte(rg_clamp01(1.0f - pore * 0.55f - crease_dip * 0.20f -
 						(1.0f - macro) * 0.06f));
 		t->tone = mat_byte(rg_clamp01(macro * 0.55f + pore_id * 0.45f));
 		/* `wear` is the flush mask here: more blood near the surface in the creases,
@@ -421,7 +421,7 @@ static void mat_cloth_field(const mat_ctx *c, float u, float v, mat_texel *t)
 	float slub = mat_noise(c, u, v, c->def->macro_cycles * 2u, 2, 62u) * 0.5f + 0.5f;
 	float meso = c->bands.weight[RG_MAT_BAND_MESO];
 	float micro = c->bands.weight[RG_MAT_BAND_MICRO];
-	float warp = 0.5f + 0.5f * sinf(u * (float)threads * RG_TAU);
+	float warp = 0.5f + 0.5f * sinf((u + (slub - 0.5f) * 0.08f) * (float)threads * RG_TAU);
 	float weft = 0.5f + 0.5f * sinf(v * (float)threads * RG_TAU);
 	/* Warp and weft as a product rather than by parity: the crossing is where both
 	   are high, the gap where either is low, and the field stays continuous across
