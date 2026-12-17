@@ -667,16 +667,20 @@ static void emit_head(mesh_builder *builder, const rg_alien_genome *genome,
 		float jaw_radius = skeleton->joints[skeleton->jaw_joint].radius;
 		mesh_section jaw_sections[4];
 
+		/* The lower jaw spans most of the snout and starts back inside the
+		 * skull: a narrow cone under the chin reads as an open mouth with no
+		 * hinge, and its rear cap leaves a seam across the throat. */
 		for (uint32_t i = 0; i < 4; i++) {
 			float t = (float)i / 3.0f;
 			memset(&jaw_sections[i], 0, sizeof(jaw_sections[i]));
 			jaw_sections[i].centre =
-				rg_v3(jaw.x, jaw.y - jaw_radius * 0.12f * t,
-				      jaw.z - length * 0.34f * t);
+				rg_v3(jaw.x, jaw.y - jaw_radius * 0.16f * t * t,
+				      rg_lerp_f(head.z - radius * 0.10f,
+						head.z - length * 0.62f, t));
 			jaw_sections[i].side = rg_v3(1.0f, 0.0f, 0.0f);
 			jaw_sections[i].up = rg_v3(0.0f, 1.0f, 0.0f);
-			jaw_sections[i].rx = jaw_radius * (1.15f - t * 0.45f);
-			jaw_sections[i].ry = jaw_radius * 0.78f * (1.0f - t * 0.30f);
+			jaw_sections[i].rx = rg_lerp_f(radius * 0.86f, radius * 0.30f, t);
+			jaw_sections[i].ry = rg_lerp_f(radius * 0.40f, radius * 0.16f, t);
 			jaw_sections[i].skin = skin_one(skeleton->jaw_joint);
 			jaw_sections[i].u_base = 0.30f;
 			jaw_sections[i].v = t * 0.1f;
