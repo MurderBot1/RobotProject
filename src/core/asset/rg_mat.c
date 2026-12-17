@@ -59,7 +59,7 @@ static const mat_family_def g_family[RG_MAT_FAMILY_COUNT] = {
 	[RG_MAT_GUNMETAL] = { "gunmetal", { 0.27f, 0.28f, 0.30f }, { 0.44f, 0.45f, 0.47f }, 1.10f,
 			      0.45f, 0.42f, 1.0f, 0.0015f, 0.40f, 3.5f, 2u, 20u, 180u, false },
 	[RG_MAT_RUBBER] = { "rubber", { 0.055f, 0.055f, 0.057f }, { 0.12f, 0.12f, 0.12f }, 0.55f,
-			    0.10f, 0.88f, 0.0f, 0.0020f, 0.50f, 3.0f, 3u, 26u, 200u, false },
+			    0.10f, 0.88f, 0.0f, 0.0020f, 0.50f, 3.0f, 3u, 26u, 200u, true },
 	[RG_MAT_GLASS] = { "glass", { 0.030f, 0.034f, 0.038f }, { 0.75f, 0.78f, 0.80f }, 1.60f,
 			   0.05f, 0.05f, 0.0f, 0.0002f, 0.85f, 1.5f, 1u, 6u, 90u, false },
 	[RG_MAT_PLASTIC] = { "plastic", { 0.16f, 0.17f, 0.19f }, { 0.30f, 0.31f, 0.33f }, 0.70f,
@@ -73,11 +73,11 @@ static const mat_family_def g_family[RG_MAT_FAMILY_COUNT] = {
 	[RG_MAT_ICE] = { "ice", { 0.62f, 0.74f, 0.80f }, { 0.86f, 0.92f, 0.96f }, 2.00f, 0.10f,
 			 0.14f, 0.0f, 0.004f, 0.55f, 2.5f, 2u, 16u, 180u, false },
 	[RG_MAT_HIDE] = { "hide", { 0.26f, 0.24f, 0.20f }, { 0.34f, 0.20f, 0.16f }, 1.10f, 0.20f,
-			  0.56f, 0.0f, 0.0045f, 0.45f, 3.0f, 3u, 14u, 150u, false },
+			  0.56f, 0.0f, 0.0045f, 0.45f, 3.0f, 3u, 14u, 150u, true },
 	[RG_MAT_SKIN] = { "skin", { 0.62f, 0.47f, 0.39f }, { 0.52f, 0.34f, 0.29f }, 0.42f, 0.10f,
-			  0.52f, 0.0f, 0.0007f, 0.70f, 2.0f, 2u, 20u, 260u, false },
+			  0.52f, 0.0f, 0.0007f, 0.70f, 2.0f, 2u, 20u, 260u, true },
 	[RG_MAT_CLOTH] = { "cloth", { 0.30f, 0.32f, 0.28f }, { 0.20f, 0.21f, 0.19f }, 0.40f, 0.10f,
-			   0.90f, 0.0f, 0.0014f, 0.55f, 2.5f, 3u, 30u, 240u, false },
+			   0.90f, 0.0f, 0.0014f, 0.55f, 2.5f, 3u, 30u, 240u, true },
 };
 
 /* One texel of the pattern field. Roughness and metallic are bytes because the
@@ -293,6 +293,156 @@ static void mat_rock_field(const mat_ctx *c, float u, float v, mat_texel *t)
 	}
 }
 
+/* --- alien hide ----------------------------------------------------------
+ *
+ * Scaled skin: a field of overlapping domes with recessed seams between them, a
+ * finer ripple across each scale and pores at the smallest band. Colour follows the
+ * cells -- each scale carries its own tone and the markings sit on the scale tops --
+ * which is what makes a hide read as skin instead of as rough rock.
+ */
+static void mat_hide_field(const mat_ctx *c, float u, float v, mat_texel *t)
+{
+	float f1;
+	float f2;
+	float cell_id;
+	float macro = mat_noise(c, u, v, c->def->macro_cycles, 3, 31u) * 0.5f + 0.5f;
+	float ripple = mat_noise(c, u, v, c->def->meso_cycles * 3u, 3, 32u) * 0.5f + 0.5f;
+	float pore = mat_noise(c, u, v, c->def->micro_cycles, 2, 33u) * 0.5f + 0.5f;
+	float meso = c->bands.weight[RG_MAT_BAND_MESO];
+	float micro = c->bands.weight[RG_MAT_BAND_MICRO];
+
+	mat_cells(u, v, c->def->meso_cycles / 2u, c->seed + 0x2f1e3d4bu, &f1, &f2, &cell_id);
+	{
+		float seam = (1.0f - rg_smoothstep_f(0.0f, 0.22f, rg_clamp01((f2 - f1) * 16.0f))) * meso;
+		float dome = (1.0f - rg_clamp01(f1 * 3.0f)) * meso;
+
+		t->height = 0.5f + (macro - 0.5f) * 0.18f * c->bands.weight[RG_MAT_BAND_MACRO] +
+			    (dome - 0.4f) * 0.22f + (ripple - 0.5f) * 0.16f * c->detail +
+			    (pore - 0.5f) * 0.10f * c->detail * micro - seam * 0.22f;
+		t->height = rg_clamp01(t->height);
+		t->roughness = mat_byte(rg_clamp01(c->def->roughness + (ripple - 0.5f) * 0.14f +
+						   seam * 0.10f - dome * 0.05f));
+		t->metallic = 0u;
+		t->cavity = mat_byte(rg_clamp01(1.0f - seam * 0.8f - (1.0f - dome) * 0.12f));
+		t->tone = mat_byte(rg_clamp01(macro * 0.5f + cell_id * 0.32f + dome * 0.18f));
+		t->wear = mat_byte(rg_clamp01((ripple * 0.6f + dome * 0.4f) * 0.9f + seam * 0.1f));
+		t->emissive = 0u;
+		t->micro = mat_byte(pore);
+	}
+}
+
+/* --- human skin ----------------------------------------------------------
+ *
+ * The opposite problem to hide: almost no relief and no pattern, so the read has to
+ * come from how the roughness and the colour vary. Pores at the micro band, fine
+ * creases at the meso band, and the slow mottle a forearm actually has.
+ */
+static void mat_skin_field(const mat_ctx *c, float u, float v, mat_texel *t)
+{
+	float macro = mat_noise(c, u, v, c->def->macro_cycles, 3, 41u) * 0.5f + 0.5f;
+	float crease = mat_streak(c, u, v, c->def->meso_cycles / 2u, 3u, 3, 42u) * 0.5f + 0.5f;
+	float pore_f1;
+	float pore_f2;
+	float pore_id;
+	float micro = c->bands.weight[RG_MAT_BAND_MICRO];
+	float meso = c->bands.weight[RG_MAT_BAND_MESO];
+
+	mat_cells(u, v, c->def->micro_cycles / 4u, c->seed ^ 0x5b1c7u, &pore_f1, &pore_f2, &pore_id);
+	{
+		float pore = rg_clamp01(1.0f - pore_f1 * 4.0f) * micro;
+		float crease_dip = rg_smoothstep_f(0.55f, 0.95f, crease) * meso;
+
+		t->height = 0.55f + (macro - 0.5f) * 0.06f * c->bands.weight[RG_MAT_BAND_MACRO] +
+			    (crease - 0.5f) * 0.07f * c->detail * meso - pore * 0.06f -
+			    crease_dip * 0.05f;
+		t->height = rg_clamp01(t->height);
+		/* Glossy where the skin is stretched, matte where oil pools: the pores are the
+		   rough end and the creases hold a little shadow. */
+		t->roughness = mat_byte(rg_clamp01(c->def->roughness + (macro - 0.5f) * 0.16f +
+						   pore * 0.10f + crease_dip * 0.06f));
+		t->metallic = 0u;
+		t->cavity = mat_byte(rg_clamp01(1.0f - pore * 0.30f - crease_dip * 0.35f -
+						(1.0f - macro) * 0.06f));
+		t->tone = mat_byte(rg_clamp01(macro * 0.55f + pore_id * 0.45f));
+		/* `wear` is the flush mask here: more blood near the surface in the creases,
+		   which the palette reads as redness rather than as chipping. */
+		t->wear = mat_byte(rg_clamp01(crease_dip * 0.7f + (1.0f - macro) * 0.3f));
+		t->emissive = 0u;
+		t->micro = mat_byte(pore_id);
+	}
+}
+
+/* --- rubber --------------------------------------------------------------
+ *
+ * Vulcanised black: a pebbled surface at the meso band, grain at the micro band,
+ * mould parting lines as shallow grooves, and a roughness high enough that nearly
+ * all of its response is a broad sheen rather than a highlight.
+ */
+static void mat_rubber_field(const mat_ctx *c, float u, float v, mat_texel *t)
+{
+	float f1;
+	float f2;
+	float cell_id;
+	float grain = mat_noise(c, u, v, c->def->micro_cycles, 2, 51u) * 0.5f + 0.5f;
+	float mould = mat_streak(c, u, v, c->def->macro_cycles, 24u, 2, 52u);
+	float meso = c->bands.weight[RG_MAT_BAND_MESO];
+	float micro = c->bands.weight[RG_MAT_BAND_MICRO];
+	float groove = (1.0f - rg_clamp01(fabsf(mould) * 22.0f)) * meso;
+
+	mat_cells(u, v, c->def->meso_cycles, c->seed + 0x9a3fu, &f1, &f2, &cell_id);
+	{
+		float pebble = (1.0f - rg_clamp01(f1 * 2.4f)) * meso;
+
+		t->height = 0.5f + (pebble - 0.35f) * 0.20f +
+			    (grain - 0.5f) * 0.14f * c->detail * micro - groove * 0.16f;
+		t->height = rg_clamp01(t->height);
+		t->roughness = mat_byte(rg_clamp01(c->def->roughness + (grain - 0.5f) * 0.08f -
+						   pebble * 0.05f));
+		t->metallic = 0u;
+		t->cavity = mat_byte(rg_clamp01(1.0f - groove * 0.55f - (1.0f - pebble) * 0.18f));
+		t->tone = mat_byte(rg_clamp01(pebble * 0.7f + cell_id * 0.3f));
+		t->wear = 0u;
+		t->emissive = 0u;
+		t->micro = mat_byte(grain);
+	}
+}
+
+/* --- cloth ---------------------------------------------------------------
+ *
+ * A woven sheet: warp and weft crossing on an alternating twill, fuzz at the micro
+ * band, and a cavity that lives in the gaps between threads. Integer cycle counts
+ * keep it tileable, and the parity of the cell decides which thread is on top,
+ * which is what makes it read as cloth instead of as a grid.
+ */
+static void mat_cloth_field(const mat_ctx *c, float u, float v, mat_texel *t)
+{
+	uint32_t threads = c->def->meso_cycles;
+	float fuzz = mat_noise(c, u, v, c->def->micro_cycles, 2, 61u) * 0.5f + 0.5f;
+	float slub = mat_noise(c, u, v, c->def->macro_cycles * 2u, 2, 62u) * 0.5f + 0.5f;
+	float meso = c->bands.weight[RG_MAT_BAND_MESO];
+	float micro = c->bands.weight[RG_MAT_BAND_MICRO];
+	float warp = 0.5f + 0.5f * sinf(u * (float)threads * RG_TAU);
+	float weft = 0.5f + 0.5f * sinf(v * (float)threads * RG_TAU);
+	/* Warp and weft as a product rather than by parity: the crossing is where both
+	   are high, the gap where either is low, and the field stays continuous across
+	   every cell boundary, which is what keeps the weave seamless. */
+	float on_top = warp * weft;
+	float under = 0.5f * (warp + weft);
+
+	t->height = 0.45f + on_top * 0.30f * meso + under * 0.10f * meso +
+		    (fuzz - 0.5f) * 0.10f * c->detail * micro +
+		    (slub - 0.5f) * 0.06f * c->bands.weight[RG_MAT_BAND_MACRO];
+	t->height = rg_clamp01(t->height);
+	t->roughness = mat_byte(rg_clamp01(c->def->roughness - on_top * 0.06f +
+					   (fuzz - 0.5f) * 0.05f));
+	t->metallic = 0u;
+	t->cavity = mat_byte(rg_clamp01(0.45f + on_top * 0.40f + under * 0.15f));
+	t->tone = mat_byte(rg_clamp01(on_top * 0.6f + slub * 0.4f));
+	t->wear = mat_byte(rg_clamp01(fuzz));
+	t->emissive = 0u;
+	t->micro = mat_byte(fuzz);
+}
+
 static void mat_field(const mat_ctx *c, float u, float v, mat_texel *t)
 {
 	switch (c->desc->family) {
@@ -301,6 +451,18 @@ static void mat_field(const mat_ctx *c, float u, float v, mat_texel *t)
 		break;
 	case RG_MAT_ROCK:
 		mat_rock_field(c, u, v, t);
+		break;
+	case RG_MAT_HIDE:
+		mat_hide_field(c, u, v, t);
+		break;
+	case RG_MAT_SKIN:
+		mat_skin_field(c, u, v, t);
+		break;
+	case RG_MAT_RUBBER:
+		mat_rubber_field(c, u, v, t);
+		break;
+	case RG_MAT_CLOTH:
+		mat_cloth_field(c, u, v, t);
 		break;
 	default:
 		memset(t, 0, sizeof(*t));
@@ -327,6 +489,46 @@ static void mat_palette(const mat_ctx *c, const mat_texel *t, rg_vec3 *out_colou
 		colour = rg_v3_lerp(paint, c->accent, wear);
 		colour = rg_v3_scale(colour, 0.78f + 0.22f * cavity);
 		colour = rg_v3_scale(colour, 0.96f + 0.08f * micro);
+		break;
+	}
+	case RG_MAT_RUBBER: {
+		/* Vulcanised black: the pebble tops catch a little more light than the
+		   valleys between them. */
+		float pebble = (float)t->tone * (1.0f / 255.0f);
+
+		colour = rg_v3_scale(c->tint, 0.80f + 0.55f * pebble);
+		colour = rg_v3_scale(colour, 0.85f + 0.15f * cavity);
+		break;
+	}
+	case RG_MAT_CLOTH: {
+		/* A dyed weave: the thread on top takes the light, the one under it sits in
+		   shadow, and the fuzz pulls the surface towards its accent. */
+		float top = (float)t->tone * (1.0f / 255.0f);
+		float fuzz = (float)t->micro * (1.0f / 255.0f);
+
+		colour = rg_v3_scale(c->tint, 0.78f + 0.38f * top);
+		colour = rg_v3_lerp(colour, c->accent, 0.22f * fuzz);
+		colour = rg_v3_scale(colour, 0.80f + 0.20f * cavity);
+		break;
+	}
+	case RG_MAT_HIDE: {
+		/* Each scale carries its own tone, the markings ride the scale tops and the
+		   seams stay dark: that is what separates hide from rock at 1:1. */
+		rg_vec3 scale_colour = rg_v3_lerp(c->tint, c->accent, 0.35f * tone);
+
+		colour = rg_v3_scale(scale_colour, 0.72f + 0.42f * tone);
+		colour = rg_v3_lerp(colour, c->accent, 0.30f * wear);
+		colour = rg_v3_scale(colour, 0.66f + 0.34f * cavity);
+		colour = rg_v3_scale(colour, 0.95f + 0.10f * micro);
+		break;
+	}
+	case RG_MAT_SKIN: {
+		/* Skin has no pattern, only a mottle and a flush: the tone runs between tint
+		   and accent, the creases carry more blood and the pores a little grey. */
+		colour = rg_v3_lerp(c->tint, c->accent, 0.55f * tone);
+		colour = rg_v3(colour.x * (1.0f + 0.10f * wear), colour.y * (1.0f - 0.04f * wear),
+			       colour.z * (1.0f - 0.08f * wear));
+		colour = rg_v3_scale(colour, 0.94f + 0.06f * cavity);
 		break;
 	}
 	case RG_MAT_ROCK: {
