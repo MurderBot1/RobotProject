@@ -21,6 +21,14 @@ int main(void)
 	RG_RUN(test_rover_absorbs_a_drop);
 	RG_RUN(test_rover_spins_a_wheel_in_the_air);
 	RG_RUN(test_rover_is_deterministic);
+	RG_RUN(test_rover_bump_stop_arrests_a_hard_landing);
+	RG_RUN(test_rover_steering_turns_the_way_it_is_asked);
+	RG_RUN(test_rover_crab_steering_moves_sideways);
+	RG_RUN(test_rover_reverses);
+	RG_RUN(test_rover_handbrake_locks_the_rear_axle);
+	RG_RUN(test_rover_traction_control_bounds_slip);
+	RG_RUN(test_rover_survives_a_hostile_world);
+	RG_RUN(test_rover_recovers_from_under_the_surface);
 	RG_RUN(test_rover_cameras);
 
 	RG_RUN(test_version_parses_release_tags);

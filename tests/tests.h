@@ -17,6 +17,14 @@ void test_rover_does_not_sink_or_fly(void);
 void test_rover_absorbs_a_drop(void);
 void test_rover_spins_a_wheel_in_the_air(void);
 void test_rover_is_deterministic(void);
+void test_rover_bump_stop_arrests_a_hard_landing(void);
+void test_rover_steering_turns_the_way_it_is_asked(void);
+void test_rover_crab_steering_moves_sideways(void);
+void test_rover_reverses(void);
+void test_rover_handbrake_locks_the_rear_axle(void);
+void test_rover_traction_control_bounds_slip(void);
+void test_rover_survives_a_hostile_world(void);
+void test_rover_recovers_from_under_the_surface(void);
 void test_rover_cameras(void);
 
 void test_version_parses_release_tags(void);
