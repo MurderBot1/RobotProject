@@ -1,4 +1,4 @@
-#include "rg_sci_build.h"
+#include "rg_sci_parts.h"
 
 #include <math.h>
 
@@ -37,6 +37,69 @@ enum {
 #define PANEL_PAD 0.017f
 #define STRAP_PAD 0.021f
 #define CLOTH_SMOOTH 0.0015f
+
+/* The suit's own padding, by torso parameter and by limb. Everything worn on top
+ * of the suit is placed against this: a band whose ends are not inside the garment
+ * underneath it is a floating ring, and a band coplanar with it z-fights. Both were
+ * visible on the shoulders and the sternum before these tables were shared. */
+static const float suit_heights[10] = { 0.02f, 0.12f, 0.25f, 0.38f, 0.50f,
+					0.62f, 0.74f, 0.85f, 0.94f, 1.00f };
+static const float suit_pads[10] = { 0.011f, 0.015f, 0.013f, 0.016f, 0.015f,
+				     0.014f, 0.017f, 0.014f, 0.012f, 0.011f };
+static const float upper_t_table[5] = { 0.02f, 0.24f, 0.52f, 0.78f, 0.96f };
+static const float upper_pad_table[5] = { 0.017f, 0.014f, 0.013f, 0.015f, 0.023f };
+static const float fore_t_table[4] = { 0.04f, 0.28f, 0.62f, 0.93f };
+static const float fore_pad_table[4] = { 0.023f, 0.015f, 0.012f, 0.016f };
+static const float thigh_t_table[5] = { 0.04f, 0.24f, 0.48f, 0.72f, 0.95f };
+static const float thigh_pad_table[5] = { 0.012f, 0.016f, 0.016f, 0.014f, 0.019f };
+static const float shin_t_table[4] = { 0.02f, 0.22f, 0.44f, 0.66f };
+static const float shin_pad_table[4] = { 0.022f, 0.014f, 0.015f, 0.022f };
+
+static float table_at(const float *xs, const float *ys, uint32_t count, float x)
+{
+	uint32_t i;
+
+	if (x <= xs[0]) {
+		return ys[0];
+	}
+	for (i = 0; i + 1 < count; i++) {
+		if (x <= xs[i + 1]) {
+			float u = (x - xs[i]) / rg_max_f(xs[i + 1] - xs[i], 1e-6f);
+
+			return rg_lerp_f(ys[i], ys[i + 1], u);
+		}
+	}
+	return ys[count - 1];
+}
+
+static float suit_offset_at(float t)
+{
+	return table_at(suit_heights, suit_pads, 10, t);
+}
+
+static float limb_sleeve_offset(rg_sci_bone bone, float t, float scale)
+{
+	switch (bone) {
+	case RG_SCI_BONE_UPPERARM_L:
+	case RG_SCI_BONE_UPPERARM_R:
+		return table_at(upper_t_table, upper_pad_table, 5, rg_clamp01(t)) +
+		       (scale - 1.0f) * 0.02f;
+	case RG_SCI_BONE_FOREARM_L:
+	case RG_SCI_BONE_FOREARM_R:
+		return table_at(fore_t_table, fore_pad_table, 4, rg_clamp01(t)) +
+		       (scale - 1.0f) * 0.02f;
+	case RG_SCI_BONE_THIGH_L:
+	case RG_SCI_BONE_THIGH_R:
+		return table_at(thigh_t_table, thigh_pad_table, 5, rg_clamp01(t)) +
+		       (scale - 1.0f) * 0.02f;
+	case RG_SCI_BONE_SHIN_L:
+	case RG_SCI_BONE_SHIN_R:
+		return table_at(shin_t_table, shin_pad_table, 4, rg_clamp01(t)) +
+		       (scale - 1.0f) * 0.02f;
+	default:
+		return 0.016f;
+	}
+}
 
 /* --- frames and rings -------------------------------------------------- */
 
@@ -514,6 +577,17 @@ static void plate(rg_mb *mb, rg_vec3 centre, rg_vec3 half, rg_vec3 outward, floa
 			  radius, 3);
 }
 
+/* A plate laid on a surface: `half.z` is its thickness along `outward`, and it is
+ * sunk `sink` metres into the surface, so its back face is inside the body and its
+ * front stands proud by the rest. A plate placed by its centre instead is at the
+ * mercy of how thick it happens to be — which is how a chest panel ends up 2 mm off
+ * the body and a pack ends up coplanar with the suit. */
+static void plate_on(rg_mb *mb, rg_vec3 surface, rg_vec3 outward, float sink, rg_vec3 half,
+		     float radius)
+{
+	plate(mb, rg_v3_add(surface, rg_v3_scale(outward, half.z - sink)), half, outward, radius);
+}
+
 static rg_vec3 torso_point(const rg_sci_frame *frame, float t, float offset, rg_vec3 direction)
 {
 	rg_vec3 ring[SEG_TORSO];
@@ -560,9 +634,10 @@ static rg_vec3 limb_outward(const rg_sci_frame *frame, rg_sci_bone bone, float t
 
 /* Webbing round the torso: a short cylinder lofted between two heights with its
  * ends sunk under the shell, so a belt or a harness strap grows out of the suit
- * rather than lying on it. `span` is in torso parameter, `raise` in metres. */
-static void torso_band(rg_mb *mb, const rg_sci_frame *frame, float t, float span, float base,
-		       float raise)
+ * rather than lying on it. `span` is in torso parameter, `raise` in metres above
+ * the suit's own padding — the ends are placed a millimetre *inside* the suit, so
+ * a band can never float, whatever padding the suit has at that height. */
+static void torso_band(rg_mb *mb, const rg_sci_frame *frame, float t, float span, float raise)
 {
 	static const float step[3] = { -1.0f, 0.0f, 1.0f };
 	static const float lift[3] = { 0.0f, 1.0f, 0.0f };
@@ -570,15 +645,17 @@ static void torso_band(rg_mb *mb, const rg_sci_frame *frame, float t, float span
 	uint32_t i;
 
 	for (i = 0; i < 3; i++) {
-		rg_sci_torso_ring(frame, rg_clamp01(t + step[i] * span),
-				  base + lift[i] * raise, SEG_TORSO,
+		float at = rg_clamp01(t + step[i] * span);
+		float base = suit_offset_at(at) - 0.0012f;
+
+		rg_sci_torso_ring(frame, at, base + lift[i] * raise, SEG_TORSO,
 				  rings + (size_t)i * SEG_TORSO);
 	}
 	loft_shell(mb, rings, 3, SEG_TORSO, false, false);
 }
 
 static void limb_band(rg_mb *mb, const rg_sci_frame *frame, rg_sci_bone bone, float t,
-		      float span, float scale, float base, float raise)
+		      float span, float scale, float raise)
 {
 	static const float step[3] = { -1.0f, 0.0f, 1.0f };
 	static const float lift[3] = { 0.0f, 1.0f, 0.0f };
@@ -586,8 +663,10 @@ static void limb_band(rg_mb *mb, const rg_sci_frame *frame, rg_sci_bone bone, fl
 	uint32_t i;
 
 	for (i = 0; i < 3; i++) {
-		rg_sci_limb_ring(frame, bone, rg_clamp01(t + step[i] * span), scale,
-				 base + lift[i] * raise, SEG_LIMB,
+		float at = rg_clamp01(t + step[i] * span);
+		float base = limb_sleeve_offset(bone, at, scale) - 0.0012f;
+
+		rg_sci_limb_ring(frame, bone, at, scale, base + lift[i] * raise, SEG_LIMB,
 				 rings + (size_t)i * SEG_LIMB);
 	}
 	loft_shell(mb, rings, 3, SEG_LIMB, false, false);
@@ -640,12 +719,11 @@ static void limb_strip(rg_mb *mb, const rg_sci_frame *frame, rg_sci_bone bone, f
 
 static void suit_torso(const rg_sci_frame *frame, rg_mb *mb)
 {
-	static const float heights[10] = { 0.02f, 0.12f, 0.25f, 0.38f, 0.50f,
-					   0.62f, 0.74f, 0.85f, 0.94f, 1.00f };
-	/* Uneven padding on purpose: thick over the belly and the chest shelf, thin
-	   at the neck so the collar can stand clear of it. */
-	static const float pads[10] = { 0.011f, 0.015f, 0.013f, 0.016f, 0.015f,
-					0.014f, 0.017f, 0.014f, 0.012f, 0.011f };
+	/* Padding is uneven on purpose: thick over the belly and the chest shelf, thin
+	   at the neck so the collar can stand clear of it. The table lives at the top of
+	   the file because every band and strip on the torso is placed against it. */
+	const float *heights = suit_heights;
+	const float *pads = suit_pads;
 	const rg_vec3 front = { 0.0f, 0.0f, -1.0f };
 	const rg_vec3 back = { 0.0f, 0.0f, 1.0f };
 	const rg_vec3 left_side = { 1.0f, 0.0f, 0.0f };
@@ -692,8 +770,7 @@ static void suit_torso(const rg_sci_frame *frame, rg_mb *mb)
 		rg_vec3 p = torso_point(frame, 0.700f, SUIT_PAD, dir);
 		rg_vec3 out = torso_outward(frame, 0.700f, dir);
 
-		plate(mb, rg_v3_add(p, rg_v3_scale(out, 0.006f)),
-		      rg_v3(0.052f, 0.060f, 0.008f), out, 0.006f);
+		plate_on(mb, p, out, 0.004f, rg_v3(0.052f, 0.060f, 0.008f), 0.006f);
 		plate(mb, rg_v3_add(rg_v3_add(p, rg_v3_scale(out, 0.013f)),
 				    rg_v3(0.0f, 0.058f, 0.0f)),
 		      rg_v3(0.054f, 0.012f, 0.010f), out, 0.004f);
@@ -704,8 +781,7 @@ static void suit_torso(const rg_sci_frame *frame, rg_mb *mb)
 		rg_vec3 p = torso_point(frame, 0.412f, 0.026f, front);
 		rg_vec3 out = torso_outward(frame, 0.412f, front);
 
-		plate(mb, rg_v3_add(p, rg_v3_scale(out, 0.008f)),
-		      rg_v3(0.042f, 0.026f, 0.010f), out, 0.005f);
+		plate_on(mb, p, out, 0.004f, rg_v3(0.042f, 0.026f, 0.010f), 0.005f);
 	}
 }
 
@@ -738,10 +814,10 @@ static void suit_collar(const rg_sci_frame *frame, rg_mb *mb)
 
 static void suit_arm(const rg_sci_frame *frame, bool is_left, rg_mb *mb)
 {
-	static const float upper_t[5] = { 0.02f, 0.24f, 0.52f, 0.78f, 0.96f };
-	static const float upper_pad[5] = { 0.017f, 0.014f, 0.013f, 0.015f, 0.023f };
-	static const float fore_t[4] = { 0.04f, 0.28f, 0.62f, 0.93f };
-	static const float fore_pad[4] = { 0.023f, 0.015f, 0.012f, 0.016f };
+	const float *upper_t = upper_t_table;
+	const float *upper_pad = upper_pad_table;
+	const float *fore_t = fore_t_table;
+	const float *fore_pad = fore_pad_table;
 	rg_sci_bone upper = arm_bone(RG_SCI_BONE_UPPERARM_L, is_left);
 	rg_sci_bone fore = arm_bone(RG_SCI_BONE_FOREARM_L, is_left);
 	rg_vec3 rings[5 * SEG_LIMB];
@@ -760,17 +836,22 @@ static void suit_arm(const rg_sci_frame *frame, bool is_left, rg_mb *mb)
 	}
 	loft_shell(mb, rings, 4, SEG_LIMB, true, true);
 
-	/* Deltoid padding: the sleeve is a tube, the shoulder has to be a shoulder. */
+	/* Deltoid padding: the sleeve is a tube, the shoulder has to be a shoulder. The
+	 * pad is a closed shell centred on the sleeve's own axis and wide enough to
+	 * swallow it — an ellipsoid that fits *inside* the sleeve leaves the sleeve end
+	 * cap showing and reads as a detached ball sitting on the arm. */
 	{
 		rg_vec3 origin;
 		rg_vec3 axis;
 		rg_vec3 right;
 		rg_vec3 front;
-		float r = rg_sci_limb_radius(frame, upper, 0.05f);
+		float sleeve = rg_sci_limb_radius(frame, upper, 0.10f) * 1.17f +
+			       limb_sleeve_offset(upper, 0.10f, 1.17f);
 
-		rg_sci_limb_frame(frame, upper, 0.06f, &origin, &axis, &right, &front);
-		ellipsoid_shell(mb, rg_v3_add(origin, rg_v3_scale(axis, r * 0.35f)),
-				rg_v3(r * 1.34f, r * 1.30f, r * 1.34f), 12, 6);
+		rg_sci_limb_frame(frame, upper, 0.10f, &origin, &axis, &right, &front);
+		ellipsoid_shell(mb,
+				rg_v3_add(origin, rg_v3_scale(axis, -0.018f)),
+				rg_v3(sleeve + 0.009f, sleeve + 0.004f, sleeve + 0.009f), 14, 7);
 	}
 
 	/* Elbow panel on the outside of the joint. */
@@ -778,26 +859,25 @@ static void suit_arm(const rg_sci_frame *frame, bool is_left, rg_mb *mb)
 		rg_vec3 p = limb_point(frame, upper, 0.94f, 1.17f, 0.018f, back);
 		rg_vec3 out = limb_outward(frame, upper, 0.94f, 1.17f, 0.018f, back);
 
-		plate(mb, rg_v3_add(p, rg_v3_scale(out, 0.005f)), rg_v3(0.030f, 0.036f, 0.011f),
-		      out, 0.007f);
+		plate_on(mb, p, out, 0.004f, rg_v3(0.030f, 0.036f, 0.011f), 0.007f);
 	}
 
 	limb_strip(mb, frame, upper, 0.12f, 0.90f, 1.17f, SUIT_PAD, outward, 0.004f, 0.0045f, 6);
 	/* An articulation band either side of the elbow: two ridges with a crease
 	 * between them read as a joint at 2 m, where a single bulge reads as swelling. */
-	limb_band(mb, frame, upper, 0.88f, 0.045f, 1.17f, 0.018f, 0.005f);
-	limb_band(mb, frame, fore, 0.10f, 0.045f, 1.16f, 0.018f, 0.005f);
-	limb_band(mb, frame, fore, 0.95f, 0.022f, 1.16f, 0.014f, 0.009f);
+	limb_band(mb, frame, upper, 0.88f, 0.045f, 1.17f, 0.005f);
+	limb_band(mb, frame, fore, 0.10f, 0.045f, 1.16f, 0.005f);
+	limb_band(mb, frame, fore, 0.95f, 0.022f, 1.16f, 0.009f);
 	/* Shoulder reinforcement over the deltoid. */
 	limb_strip(mb, frame, upper, 0.06f, 0.34f, 1.17f, SUIT_PAD, back, 0.012f, 0.004f, 4);
 }
 
 static void suit_leg(const rg_sci_frame *frame, bool is_left, rg_mb *mb)
 {
-	static const float thigh_t[5] = { 0.04f, 0.24f, 0.48f, 0.72f, 0.95f };
-	static const float thigh_pad[5] = { 0.012f, 0.016f, 0.016f, 0.014f, 0.019f };
-	static const float shin_t[4] = { 0.02f, 0.22f, 0.44f, 0.66f };
-	static const float shin_pad[4] = { 0.022f, 0.014f, 0.015f, 0.022f };
+	const float *thigh_t = thigh_t_table;
+	const float *thigh_pad = thigh_pad_table;
+	const float *shin_t = shin_t_table;
+	const float *shin_pad = shin_pad_table;
 	rg_sci_bone thigh = leg_bone(RG_SCI_BONE_THIGH_L, is_left);
 	rg_sci_bone shin = leg_bone(RG_SCI_BONE_SHIN_L, is_left);
 	rg_vec3 rings[5 * SEG_LIMB];
@@ -821,12 +901,11 @@ static void suit_leg(const rg_sci_frame *frame, bool is_left, rg_mb *mb)
 		rg_vec3 p = limb_point(frame, shin, 0.05f, 1.16f, 0.014f, front);
 		rg_vec3 out = limb_outward(frame, shin, 0.05f, 1.16f, 0.014f, front);
 
-		plate(mb, rg_v3_add(p, rg_v3_scale(out, 0.004f)), rg_v3(0.042f, 0.050f, 0.012f),
-		      out, 0.008f);
+		plate_on(mb, p, out, 0.004f, rg_v3(0.042f, 0.050f, 0.012f), 0.008f);
 	}
-	limb_band(mb, frame, thigh, 0.90f, 0.045f, 1.16f, 0.018f, 0.005f);
-	limb_band(mb, frame, shin, 0.13f, 0.045f, 1.16f, 0.019f, 0.005f);
-	limb_band(mb, frame, shin, 0.655f, 0.030f, 1.16f, 0.020f, 0.006f);
+	limb_band(mb, frame, thigh, 0.90f, 0.045f, 1.16f, 0.005f);
+	limb_band(mb, frame, shin, 0.13f, 0.045f, 1.16f, 0.005f);
+	limb_band(mb, frame, shin, 0.655f, 0.030f, 1.16f, 0.006f);
 	limb_strip(mb, frame, thigh, 0.14f, 0.88f, 1.16f, SUIT_PAD, outward, 0.004f, 0.0045f, 6);
 
 	/* Thigh pocket with a flap: the cargo pocket every field suit has, and the one
@@ -911,28 +990,39 @@ static void boot_side(const rg_sci_frame *frame, bool is_left, rg_mb *mb)
 	}
 	loft_shell(mb, rings, 6, SEG_LIMB, true, true);
 
-	/* Sole: a flat slab under the whole footprint plus a heel block, so the boot
-	 * has a footprint from the side instead of ending in a curve. */
+	/* Sole: a slab lofted from the same six stations as the boot itself, so it
+	 * follows the toe and the heel instead of being a box that ends up pointing
+	 * out in front of the boot. Its top is inside the upper and its bottom is on
+	 * the ground. */
 	{
-		rg_vec3 centre = rg_v3_add(heel, rg_v3_scale(forward, length * 0.5f));
-		rg_quat rotation = surface_quat(forward, rg_v3(0.0f, 1.0f, 0.0f));
+		rg_vec3 sole_rings[6 * SEG_LIMB];
 
-		centre.y = 0.010f;
-		rg_mb_rounded_box(mb, centre,
-				  rg_v3(half_width * 1.06f + 0.012f, 0.010f, length * 0.5f + 0.008f),
-				  rotation, 0.006f, 3);
-		centre = rg_v3_add(rg_v3_add(heel, rg_v3_scale(forward, 0.030f)),
-				   rg_v3(0.0f, 0.014f, 0.0f));
-		rg_mb_rounded_box(mb, centre,
-				  rg_v3(half_width * 0.86f + 0.010f, 0.014f, 0.030f), rotation,
-				  0.005f, 2);
+		for (i = 0; i < 6; i++) {
+			rg_vec3 centre = rg_v3_add(heel, rg_v3_scale(forward, along[i] * length));
+
+			centre.y = 0.013f;
+			ellipse_ring(centre, right, rg_v3(0.0f, 1.0f, 0.0f),
+				     half_width * width_scale[i] + 0.011f, 0.013f, SEG_LIMB,
+				     sole_rings + (size_t)i * SEG_LIMB);
+		}
+		loft_shell(mb, sole_rings, 6, SEG_LIMB, true, true);
+
+		/* Heel block, sunk into the sole above it. */
+		{
+			rg_vec3 centre = rg_v3_add(rg_v3_add(heel, rg_v3_scale(forward, 0.030f)),
+						   rg_v3(0.0f, 0.016f, 0.0f));
+
+			rg_mb_rounded_box(mb, centre,
+					  rg_v3(half_width * 0.86f + 0.010f, 0.016f, 0.030f),
+					  surface_quat(forward, rg_v3(0.0f, 1.0f, 0.0f)), 0.005f, 2);
+		}
 	}
 
 	/* Folded cuff at the top, two shaft straps and an instep strap. */
-	limb_band(mb, frame, shin, 0.545f, 0.045f, 1.08f, 0.019f, 0.007f);
-	limb_band(mb, frame, shin, 0.700f, 0.020f, 1.08f, 0.015f, 0.005f);
-	limb_band(mb, frame, shin, 0.840f, 0.020f, 1.08f, 0.014f, 0.005f);
-	limb_band(mb, frame, foot, 0.450f, 0.060f, 1.05f, 0.012f, 0.005f);
+	limb_band(mb, frame, shin, 0.545f, 0.045f, 1.08f, 0.007f);
+	limb_band(mb, frame, shin, 0.700f, 0.020f, 1.08f, 0.005f);
+	limb_band(mb, frame, shin, 0.840f, 0.020f, 1.08f, 0.005f);
+	limb_band(mb, frame, foot, 0.450f, 0.060f, 1.05f, 0.005f);
 }
 
 void rg_sci_build_boots(const rg_sci_frame *frame, rg_mb *mb)
@@ -1012,8 +1102,7 @@ static void glove_side(const rg_sci_frame *frame, bool is_left, rg_mb *mb)
 		rg_vec3 p = limb_point(frame, hand, 0.86f, 1.0f, pad * 2.0f, outward);
 		rg_vec3 out = limb_outward(frame, hand, 0.86f, 1.0f, pad * 2.0f, outward);
 
-		plate(mb, rg_v3_add(p, rg_v3_scale(out, 0.003f)), rg_v3(0.026f, 0.030f, 0.006f),
-		      out, 0.004f);
+		plate_on(mb, p, out, 0.003f, rg_v3(0.026f, 0.030f, 0.006f), 0.004f);
 	}
 
 	if (glove_is_gauntlet(frame)) {
@@ -1026,9 +1115,9 @@ static void glove_side(const rg_sci_frame *frame, bool is_left, rg_mb *mb)
 					 cuff + (size_t)i * SEG_LIMB);
 		}
 		loft_shell(mb, cuff, 4, SEG_LIMB, true, true);
-		limb_band(mb, frame, fore, 0.44f, 0.030f, 1.20f, 0.013f, 0.008f);
+		limb_band(mb, frame, fore, 0.44f, 0.030f, 1.20f, 0.008f);
 	} else {
-		limb_band(mb, frame, hand, 0.05f, 0.05f, 1.0f, 0.010f, 0.008f);
+		limb_band(mb, frame, hand, 0.05f, 0.05f, 1.0f, 0.008f);
 	}
 }
 
@@ -1157,8 +1246,7 @@ static void gear_botanist(const rg_sci_frame *frame, rg_mb *mb)
 	/* Plant press: a flat case on the back, worn like a pack. */
 	p = torso_point(frame, 0.64f, 0.020f, back);
 	out = torso_outward(frame, 0.64f, back);
-	plate(mb, rg_v3_add(p, rg_v3_scale(out, 0.030f)), rg_v3(0.145f, 0.165f, 0.026f), out,
-	      0.010f);
+	plate_on(mb, p, out, 0.006f, rg_v3(0.145f, 0.165f, 0.026f), 0.010f);
 	plate(mb, rg_v3_add(rg_v3_add(p, rg_v3_scale(out, 0.062f)), rg_v3(0.0f, 0.120f, 0.0f)),
 	      rg_v3(0.150f, 0.016f, 0.030f), out, 0.006f);
 	backpack_straps(frame, 0.011f, mb);
@@ -1197,15 +1285,13 @@ static void gear_geologist(const rg_sci_frame *frame, rg_mb *mb)
 
 		p = limb_point(frame, RG_SCI_BONE_THIGH_L, t, 1.16f, 0.016f, dir);
 		out = limb_outward(frame, RG_SCI_BONE_THIGH_L, t, 1.16f, 0.016f, dir);
-		plate(mb, rg_v3_add(p, rg_v3_scale(out, 0.020f)), rg_v3(0.052f, 0.056f, 0.022f),
-		      out, 0.012f);
+		plate_on(mb, p, out, 0.005f, rg_v3(0.052f, 0.056f, 0.022f), 0.012f);
 	}
 
 	/* Knee pad, and the chisel loop on the right of the belt. */
 	p = limb_point(frame, shin, 0.06f, 1.16f, 0.014f, front);
 	out = limb_outward(frame, shin, 0.06f, 1.16f, 0.014f, front);
-	plate(mb, rg_v3_add(p, rg_v3_scale(out, 0.006f)), rg_v3(0.052f, 0.064f, 0.017f), out,
-	      0.010f);
+	plate_on(mb, p, out, 0.004f, rg_v3(0.052f, 0.064f, 0.017f), 0.010f);
 
 	{
 		rg_vec3 dir = rg_v3(-0.75f, 0.0f, -0.66f);
@@ -1274,8 +1360,7 @@ static void gear_medic(const rg_sci_frame *frame, rg_mb *mb)
 	/* Chest panel with the cross plate. */
 	p = torso_point(frame, 0.74f, 0.018f, front);
 	out = torso_outward(frame, 0.74f, front);
-	plate(mb, rg_v3_add(p, rg_v3_scale(out, 0.012f)), rg_v3(0.052f, 0.044f, 0.010f), out,
-	      0.006f);
+	plate_on(mb, p, out, 0.004f, rg_v3(0.052f, 0.044f, 0.010f), 0.006f);
 	{
 		rg_vec3 face = rg_v3_add(p, rg_v3_scale(out, 0.024f));
 		rg_vec3 horizontal = rg_v3_normalize(rg_v3_cross(rg_v3(0.0f, 1.0f, 0.0f), out));
@@ -1314,13 +1399,13 @@ static void gear_engineer(const rg_sci_frame *frame, rg_mb *mb)
 
 	/* Chest harness plus torch on the sternum. */
 	backpack_straps(frame, 0.010f, mb);
-	torso_band(mb, frame, 0.60f, 0.030f, STRAP_PAD - 0.004f, 0.008f);
+	torso_band(mb, frame, 0.60f, 0.030f, 0.008f);
 	p = torso_point(frame, 0.80f, 0.020f, front);
 	out = torso_outward(frame, 0.80f, front);
 	{
 		rg_vec3 mount = rg_v3_add(p, rg_v3_scale(out, 0.014f));
 
-		plate(mb, mount, rg_v3(0.022f, 0.028f, 0.010f), out, 0.005f);
+		plate_on(mb, p, out, 0.004f, rg_v3(0.022f, 0.028f, 0.010f), 0.005f);
 		cylinder(mb, rg_v3_add(mount, rg_v3_scale(out, 0.008f)), out, 0.016f, 0.052f, 8);
 		cylinder(mb, rg_v3_add(mount, rg_v3_scale(out, 0.060f)), out, 0.020f, 0.010f, 8);
 	}
@@ -1338,8 +1423,7 @@ static void gear_climatologist(const rg_sci_frame *frame, rg_mb *mb)
 
 	p = torso_point(frame, 0.58f, 0.020f, back);
 	out = torso_outward(frame, 0.58f, back);
-	plate(mb, rg_v3_add(p, rg_v3_scale(out, 0.024f)), rg_v3(0.070f, 0.090f, 0.024f), out,
-	      0.010f);
+	plate_on(mb, p, out, 0.005f, rg_v3(0.070f, 0.090f, 0.024f), 0.010f);
 
 	mast_base = rg_v3_add(p, rg_v3_scale(out, 0.046f));
 	mast_top = rg_v3(mast_base.x, crest_y + 0.360f, mast_base.z);
@@ -1381,8 +1465,7 @@ static void gear_cartographer(const rg_sci_frame *frame, rg_mb *mb)
 	/* Flat map case, hinges at the head end. */
 	p = torso_point(frame, 0.60f, 0.020f, back);
 	out = torso_outward(frame, 0.60f, back);
-	plate(mb, rg_v3_add(p, rg_v3_scale(out, 0.022f)), rg_v3(0.170f, 0.125f, 0.026f), out,
-	      0.010f);
+	plate_on(mb, p, out, 0.006f, rg_v3(0.170f, 0.125f, 0.026f), 0.010f);
 	plate(mb, rg_v3_add(rg_v3_add(p, rg_v3_scale(out, 0.050f)), rg_v3(0.0f, 0.118f, 0.0f)),
 	      rg_v3(0.150f, 0.012f, 0.030f), out, 0.005f);
 
@@ -1410,19 +1493,17 @@ static void gear_pilot(const rg_sci_frame *frame, rg_mb *mb)
 
 	/* Flight harness: shoulder straps, waist webbing and a chest buckle. */
 	backpack_straps(frame, 0.013f, mb);
-	torso_band(mb, frame, 0.435f, 0.028f, STRAP_PAD, 0.009f);
-	torso_band(mb, frame, 0.565f, 0.022f, STRAP_PAD - 0.004f, 0.008f);
+	torso_band(mb, frame, 0.435f, 0.028f, 0.009f);
+	torso_band(mb, frame, 0.565f, 0.022f, 0.008f);
 
 	p = torso_point(frame, 0.70f, 0.022f, front);
 	out = torso_outward(frame, 0.70f, front);
-	plate(mb, rg_v3_add(p, rg_v3_scale(out, 0.010f)), rg_v3(0.040f, 0.030f, 0.012f), out,
-	      0.006f);
+	plate_on(mb, p, out, 0.004f, rg_v3(0.040f, 0.030f, 0.012f), 0.006f);
 
 	/* Survival pack low on the back, so the harness has something to carry. */
 	p = torso_point(frame, 0.36f, 0.018f, back);
 	out = torso_outward(frame, 0.36f, back);
-	plate(mb, rg_v3_add(p, rg_v3_scale(out, 0.052f)), rg_v3(0.095f, 0.085f, 0.052f), out,
-	      0.014f);
+	plate_on(mb, p, out, 0.006f, rg_v3(0.095f, 0.085f, 0.052f), 0.014f);
 }
 
 void rg_sci_build_gear(const rg_sci_frame *frame, rg_mb *mb)
@@ -1467,27 +1548,26 @@ enum {
 	HEAD_PATCH_MAX = 16
 };
 
-/* Point on the skull ellipsoid the head generator publishes: theta measured from
- * the face towards the character's left, phi from the jaw up to the crown. */
+/* Point on the skull the head generator publishes: theta measured from the face
+ * towards the character's left, phi from the jaw up towards the crown (0 at the
+ * eye line). This used to be a bare ellipsoid, and every shell cut from it —
+ * hood, visor, helmet, hat — went through the nose and the brow, which is the
+ * patchwork of skin and dark triangles the face rendered as. It is now the real
+ * displaced skull surface, so a shell lifted off it clears the features. */
 static rg_vec3 head_point(const rg_sci_frame *frame, float theta, float phi, float offset)
 {
-	rg_vec3 c = frame->head_center;
-	rg_vec3 r = frame->head_radii;
-	float cphi = cosf(phi);
+	rg_vec3 point;
 
-	return rg_v3(c.x + (r.x + offset) * cphi * sinf(theta),
-		     c.y + (r.y + offset) * sinf(phi),
-		     c.z - (r.z + offset) * cphi * cosf(theta));
+	rg_sci_head_point(frame, theta, RG_HALF_PI - phi, offset, &point, NULL);
+	return point;
 }
 
 static rg_vec3 head_normal(const rg_sci_frame *frame, float theta, float phi)
 {
-	rg_vec3 r = frame->head_radii;
-	float cphi = cosf(phi);
+	rg_vec3 normal;
 
-	return rg_v3_normalize(rg_v3(cphi * sinf(theta) / rg_max_f(r.x, 1e-4f),
-				     sinf(phi) / rg_max_f(r.y, 1e-4f),
-				     -cphi * cosf(theta) / rg_max_f(r.z, 1e-4f)));
+	rg_sci_head_point(frame, theta, RG_HALF_PI - phi, 0.0f, NULL, &normal);
+	return normal;
 }
 
 /* Open shell over part of the skull. Winding is decided per quad against the
@@ -1587,117 +1667,166 @@ static void head_rim(const rg_sci_frame *frame, float theta0, float theta1, floa
 	sweep_ribbon(mb, points, normals, half_width, height, n, SEG_TRIM, true);
 }
 
-/* A soft hood: skull cap plus the hem round the face opening. 6 mm of cloth over
- * the skull, which is all the clearance a head has under a hat. */
-static void helmet_hood(const rg_sci_frame *frame, rg_mb *mb)
+/* Shell over the crown, full circle: rings from `phi_low` up to just short of the
+ * pole, capped. Lofted on the real skull, so it clears the brow by its offset. */
+static void head_dome(const rg_sci_frame *frame, float phi_low, float offset, uint32_t segments,
+		      uint32_t rings, rg_mb *mb)
 {
-	head_patch(frame, 0.62f, RG_TAU - 0.62f, -0.50f, 1.48f, 0.0055f, 12, 6, mb);
-	head_rim(frame, 0.62f, RG_TAU - 0.62f, -0.50f, 1.48f, 0.005f, 0.007f, 0.0025f, mb);
+	rg_vec3 grid[8 * 40];
+	uint32_t r;
+	uint32_t j;
+
+	if (segments > 40 || rings > 8) {
+		return;
+	}
+	for (r = 0; r < rings; r++) {
+		float t = (float)r / (float)(rings - 1);
+		float phi = rg_lerp_f(phi_low, 1.520f, t);
+
+		for (j = 0; j < segments; j++) {
+			float theta = RG_TAU * (float)j / (float)segments;
+
+			grid[(size_t)r * segments + j] = head_point(frame, theta, phi, offset);
+		}
+	}
+	loft_shell(mb, grid, rings, segments, false, true);
 }
 
+/* Soft hood: a crown cap and the cloth behind the face opening. The opening is
+ * wide — a hood shows the whole face, not a slit — and the shell is lofted on the
+ * displaced skull so the brow ridge sits under it instead of through it. */
+static void helmet_hood(const rg_sci_frame *frame, rg_mb *mb)
+{
+	head_dome(frame, 0.86f, 0.0090f, 32, 6, mb);
+	head_patch(frame, 0.92f, RG_TAU - 0.92f, -0.24f, 1.02f, 0.0098f, 10, 5, mb);
+	head_rim(frame, 0.92f, RG_TAU - 0.92f, -0.24f, 1.02f, 0.0090f, 0.007f, 0.0030f, mb);
+}
+
+/* Hard shell: a dome, a jaw guard behind the face opening, a brow brim that
+ * projects far enough to shade the eyes and a chin strap. The face itself stays
+ * open, because the only material a helmet can be drawn in here is opaque — a
+ * "transparent" visor shell drawn in the suit material is a black face. */
 static void helmet_hard(const rg_sci_frame *frame, rg_mb *mb)
 {
-	rg_vec3 c = frame->head_center;
-	rg_vec3 r = frame->head_radii;
-	rg_vec3 lamp;
-	rg_vec3 lamp_out;
+	const float opening = 0.90f;
+	rg_vec3 brim[9];
+	rg_vec3 brim_normals[9];
 	rg_vec3 jaw[5];
 	uint32_t k;
 
-	head_patch(frame, 0.52f, RG_TAU - 0.52f, -0.34f, 1.46f, 0.007f, 12, 6, mb);
-	head_rim(frame, 0.52f, RG_TAU - 0.52f, -0.34f, 1.46f, 0.006f, 0.006f, 0.002f, mb);
+	head_dome(frame, 0.95f, 0.0085f, 32, 6, mb);
+	head_patch(frame, opening, RG_TAU - opening, -0.30f, 1.02f, 0.0092f, 12, 7, mb);
+	head_rim(frame, opening, RG_TAU - opening, -0.30f, 1.02f, 0.0085f, 0.0075f, 0.0032f, mb);
 
-	/* Lamp on the brow. The housing is a patch of the skull, not a box: a flat
-	 * 48x38 mm plate laid on a head at 20 degrees of elevation lifts its lower
-	 * corner 2 cm clear of the brow, which is exactly what stops a helmet looking
-	 * worn. Only the lens stands proud, and only by its own 3 mm. */
-	head_patch(frame, -0.24f, 0.24f, 0.20f, 0.58f, 0.0055f, 4, 3, mb);
-	lamp = head_point(frame, 0.0f, 0.40f, 0.0055f);
-	lamp_out = rg_v3_normalize(rg_v3_sub(lamp, c));
-	cylinder(mb, lamp, lamp_out, 0.010f, 0.003f, SEG_GEAR);
+	/* Brow brim: a ribbon standing off the brow, which is the one detail that makes
+	 * a helmet read as worn rather than as a hood. It follows the skull so it never
+	 * cuts the brow ridge. */
+	for (k = 0; k < 9; k++) {
+		float theta = rg_lerp_f(-1.05f, 1.05f, (float)k / 8.0f);
+		float phi = 0.52f - 0.10f * powf(theta / 1.05f, 2.0f);
 
-	/* Chin strap: left rim, under the jaw, right rim, riding on the skull. */
-	jaw[0] = rg_v3(c.x + r.x * 0.96f, c.y - r.y * 0.10f, c.z + 0.006f);
-	jaw[1] = rg_v3(c.x + r.x * 0.84f, c.y - r.y * 0.56f, c.z - r.z * 0.28f);
-	jaw[2] = rg_v3(c.x, c.y - r.y * 0.80f, c.z - r.z * 0.56f);
-	jaw[3] = rg_v3(c.x - r.x * 0.84f, c.y - r.y * 0.56f, c.z - r.z * 0.28f);
-	jaw[4] = rg_v3(c.x - r.x * 0.96f, c.y - r.y * 0.10f, c.z + 0.006f);
-	for (k = 0; k < 5; k++) {
-		rg_vec3 from_centre = rg_v3_sub(jaw[k], c);
-
-		jaw[k] = rg_v3_add(c, rg_v3_scale(from_centre,
-						 1.0f + 0.004f /
-								rg_max_f(rg_v3_length(from_centre),
-									 1e-4f)));
+		brim[k] = head_point(frame, theta, phi, 0.020f);
+		brim_normals[k] = head_normal(frame, theta, phi);
 	}
+	sweep_ribbon(mb, brim, brim_normals, 0.009f, 0.0045f, 9, SEG_TRIM, false);
+
+	/* Chin strap: left rim, under the jaw, right rim, on the skull surface. */
+	jaw[0] = head_point(frame, 1.55f, -0.30f, 0.010f);
+	jaw[1] = head_point(frame, 1.05f, -1.05f, 0.008f);
+	jaw[2] = head_point(frame, 0.0f, -1.28f, 0.006f);
+	jaw[3] = head_point(frame, -1.05f, -1.05f, 0.008f);
+	jaw[4] = head_point(frame, -1.55f, -0.30f, 0.010f);
 	sweep_path(mb, jaw, 0.0035f, 0.0035f, 5, 4, false);
 }
 
-/* Transparent visor shell: the face plate, its hem, and the hard seal ring where it
- * meets the collar. This is everything the helmet builder emits for helmet == 2,
- * so the whole part can be routed to the glass material once the caller has a
- * vertex format that carries a second material - until then it draws as a tinted
- * visor in the suit material, which is at least the right shape in the right
- * place. */
+/* Sealed helmet: a deep dome down to the brow, a raised visor above it and side
+ * panels that come down past the ears. The face opening is that deep dome's lower
+ * edge — the nose and the mouth are outside the shell, not buried in it. */
 static void helmet_visor(const rg_sci_frame *frame, rg_mb *mb)
 {
-	rg_vec3 points[16];
-	rg_vec3 normals[16];
-	uint32_t i;
+	const float opening = 1.02f;
+	rg_vec3 brow[9];
+	rg_vec3 brow_normals[9];
+	uint32_t k;
 
-	head_patch(frame, -1.50f, 1.50f, -0.60f, 1.12f, 0.0065f, 12, 7, mb);
-	head_rim(frame, -1.50f, 1.50f, -0.60f, 1.12f, 0.005f, 0.006f, 0.0025f, mb);
+	head_dome(frame, 0.62f, 0.0075f, 32, 7, mb);
+	head_patch(frame, opening, RG_TAU - opening, -0.55f, 0.72f, 0.0085f, 12, 6, mb);
+	head_rim(frame, opening, RG_TAU - opening, -0.55f, 0.72f, 0.0075f, 0.008f, 0.0035f, mb);
 
-	/* The seal ring sits where the visor meets the collar, on the skull. */
-	for (i = 0; i < 16; i++) {
-		float angle = RG_TAU * (float)i / 16.0f;
-		float theta = 0.86f * sinf(angle);
-		float phi = -0.58f + 0.02f * cosf(angle);
+	/* Rolled-up visor: a plate standing off the brow, which is where a visor is
+	 * when it is not down over the face. */
+	for (k = 0; k < 9; k++) {
+		float theta = rg_lerp_f(-1.00f, 1.00f, (float)k / 8.0f);
+		float phi = 0.72f - 0.06f * powf(theta / 1.00f, 2.0f);
 
-		points[i] = head_point(frame, theta, phi, 0.0045f);
-		normals[i] = head_normal(frame, theta, phi);
+		brow[k] = head_point(frame, theta, phi, 0.014f);
+		brow_normals[k] = head_normal(frame, theta, phi);
 	}
-	sweep_ribbon(mb, points, normals, 0.008f, 0.003f, 16, SEG_TRIM, true);
+	sweep_ribbon(mb, brow, brow_normals, 0.014f, 0.008f, 9, SEG_TRIM, false);
+
+	/* Seal ring where the shell meets the collar, on the skull. */
+	{
+		rg_vec3 points[16];
+		rg_vec3 normals[16];
+
+		for (k = 0; k < 16; k++) {
+			float a = RG_TAU * (float)k / 16.0f;
+			float theta = 1.02f * sinf(a);
+			float phi = -0.55f + 0.02f * cosf(a);
+
+			points[k] = head_point(frame, theta, phi, 0.0060f);
+			normals[k] = head_normal(frame, theta, phi);
+		}
+		sweep_ribbon(mb, points, normals, 0.008f, 0.003f, 16, SEG_TRIM, true);
+	}
 }
 
 /* Goggles: two lens rings over the eyes and a strap over the temples, all as thin
- * ribbons lying on the skull. Anything thicker on a head reads as a second helmet
- * from the front. */
+ * ribbons lying on the skull, placed at the latitude the head generator actually
+ * put the eyes at. Anything thicker on a head reads as a second helmet from the
+ * front. */
 static void helmet_goggles(const rg_sci_frame *frame, rg_mb *mb)
 {
-	rg_vec3 points[14];
-	rg_vec3 normals[14];
-	rg_vec3 r = frame->head_radii;
-	float lens_x = r.x * 0.46f;
-	float lens_y = r.y * 0.17f;
-	float eye_theta = 0.52f;
-	float eye_phi = 0.06f;
+	rg_vec3 points[16];
+	rg_vec3 normals[16];
+	float eye_theta;
+	float eye_phi;
+	float eye_radius;
+	float lens_x;
+	float lens_y;
 	uint32_t side;
 	uint32_t i;
 
+	rg_sci_head_eye(frame, &eye_theta, &eye_phi, &eye_radius);
+	lens_x = eye_radius * 2.1f;
+	lens_y = eye_radius * 1.15f;
+
 	for (side = 0; side < 2; side++) {
-		float centre_theta = side == 0 ? -eye_theta : eye_theta;
+		float centre_theta = side == 0 ? eye_theta : -eye_theta;
 
-		for (i = 0; i < 14; i++) {
-			float angle = RG_TAU * (float)i / 14.0f;
-			float theta = centre_theta + (lens_x / rg_max_f(r.x, 1e-4f)) * cosf(angle);
-			float phi = eye_phi + (lens_y / rg_max_f(r.y, 1e-4f)) * sinf(angle);
+		for (i = 0; i < 16; i++) {
+			float angle = RG_TAU * (float)i / 16.0f;
+			float local_x = frame->head_radii.x * sinf(eye_phi);
+			float theta = centre_theta + (lens_x / rg_max_f(local_x, 1e-4f)) *
+							  cosf(angle);
+			float phi = (RG_HALF_PI - eye_phi) +
+				    (lens_y / rg_max_f(frame->head_radii.y, 1e-4f)) * sinf(angle);
 
-			points[i] = head_point(frame, theta, phi, 0.002f);
+			points[i] = head_point(frame, theta, phi, 0.0020f);
 			normals[i] = head_normal(frame, theta, phi);
 		}
-		sweep_ribbon(mb, points, normals, 0.0045f, 0.0025f, 14, SEG_TRIM, true);
+		sweep_ribbon(mb, points, normals, 0.0042f, 0.0025f, 16, SEG_TRIM, true);
 	}
 
 	/* Strap band over the temples and round the back of the skull. */
 	for (i = 0; i < 14; i++) {
 		float theta = rg_lerp_f(-1.30f, 1.30f, (float)i / 13.0f);
-		float phi = eye_phi + 0.20f * (1.0f - cosf(theta));
+		float phi = (RG_HALF_PI - eye_phi) + 0.20f * (1.0f - cosf(theta));
 
-		points[i] = head_point(frame, theta, phi, 0.002f);
+		points[i] = head_point(frame, theta, phi, 0.0020f);
 		normals[i] = head_normal(frame, theta, phi);
 	}
-	sweep_ribbon(mb, points, normals, 0.004f, 0.002f, 14, SEG_TRIM, false);
+	sweep_ribbon(mb, points, normals, 0.0040f, 0.0020f, 14, SEG_TRIM, false);
 }
 
 void rg_sci_build_helmet(const rg_sci_frame *frame, rg_mb *mb)
@@ -1740,17 +1869,18 @@ void rg_sci_build_accents(const rg_sci_frame *frame, rg_mb *mb)
 		return;
 	}
 
-	/* Team stripe: a yoke round the upper chest that reads across both shoulders at
-	 * distance, plus a band on the character's left upper arm. */
-	torso_strip(mb, frame, 0.862f, 0.898f, PANEL_PAD + 0.001f, front, 0.010f, 0.005f, 3);
-	torso_band(mb, frame, 0.880f, 0.014f, PANEL_PAD, 0.006f);
-	limb_band(mb, frame, RG_SCI_BONE_UPPERARM_L, 0.34f, 0.045f, 1.17f, PANEL_PAD, 0.006f);
+	/* Team yoke: one band round the upper chest that reads across both shoulders at
+	 * distance, plus a band on the character's left upper arm. It used to be a band
+	 * and a narrower ribbon crossing each other at slightly different offsets, which
+	 * is a pair of coplanar shells: the sawtooth of lime triangles on both shoulders
+	 * was those two strips fighting in the depth buffer. */
+	torso_band(mb, frame, 0.880f, 0.016f, 0.006f);
+	limb_band(mb, frame, RG_SCI_BONE_UPPERARM_L, 0.34f, 0.045f, 1.17f, 0.006f);
 
 	/* Role patch, raised, on the right chest. */
 	p = torso_point(frame, 0.790f, PANEL_PAD, dir);
 	out = torso_outward(frame, 0.790f, dir);
-	plate(mb, rg_v3_add(p, rg_v3_scale(out, 0.004f)), rg_v3(0.032f, 0.024f, 0.005f), out,
-	      0.003f);
+	plate_on(mb, p, out, 0.002f, rg_v3(0.032f, 0.024f, 0.005f), 0.003f);
 
 	/* Buckle highlights: a strike plate and two studs. */
 	p = torso_point(frame, 0.412f, 0.026f, front);
