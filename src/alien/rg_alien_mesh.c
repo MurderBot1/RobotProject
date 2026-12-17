@@ -187,6 +187,15 @@ void rg_alien_skeleton_build(const rg_alien_genome *genome, rg_alien_skeleton *o
 					? rg_lerp_f(0.35f, 0.95f, ratio)
 					: rg_lerp_f(0.10f, 0.30f, ratio);
 			limb->splay = sign * splay;
+		/* Legs must clear the body, or the animal reads as a flattened carapace
+		 * with its underside on the ground: the body radius sets the minimum. */
+		if (limb_len < body_r * 1.35f) {
+			limb_len = body_r * 1.35f;
+			upper_len = limb_len * 0.52f;
+			lower_len = limb_len * 0.48f;
+			limb->upper_length = upper_len;
+			limb->lower_length = lower_len;
+		}
 			/* Hang the shoulder from the trunk's hip line, not from wherever the
 			 * tilted spine happens to be, or the legs cannot reach the ground;
 			 * and turn it out by the splay so a crawler walks wide. */
@@ -197,8 +206,19 @@ void rg_alien_skeleton_build(const rg_alien_genome *genome, rg_alien_skeleton *o
 				rg_quat splay_rotation =
 					rg_quat_axis_angle(rg_v3(0.0f, 1.0f, 0.0f), limb->splay);
 
-				limb->anchor_offset = rg_quat_rotate_vec3(
-					splay_rotation, rg_v3_sub(target, anchor_rest));
+				{
+					rg_vec3 offset = rg_quat_rotate_vec3(
+						splay_rotation, rg_v3_sub(target, anchor_rest));
+					/* The shoulder can only sit on the trunk. A spine that arches
+					 * far from the hip line would otherwise fling the shoulder
+					 * clear of the body and the limb would hang in the air. */
+					float limit = body_r * 1.15f;
+
+					if (rg_v3_length(offset) > limit) {
+						offset = rg_v3_scale(rg_v3_normalize(offset), limit);
+					}
+					limb->anchor_offset = offset;
+				}
 			}
 
 			/* Tripod alternation for six legs, trot for four, alternate for two. */
