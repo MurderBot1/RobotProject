@@ -26,6 +26,11 @@ void test_rover_traction_control_bounds_slip(void);
 void test_rover_survives_a_hostile_world(void);
 void test_rover_recovers_from_under_the_surface(void);
 void test_rover_cameras(void);
+void test_rover_view_registers_as_a_rover_view(void);
+void test_rover_view_driver_camera_sits_in_the_drivers_head(void);
+void test_rover_view_chase_sits_behind_and_above(void);
+void test_rover_view_activation_switches_control_and_the_listener(void);
+void test_rover_view_switching_modes_does_not_fly_the_camera(void);
 
 void test_version_parses_release_tags(void);
 void test_version_rejects_malformed_text(void);

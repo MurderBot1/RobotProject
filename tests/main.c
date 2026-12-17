@@ -30,6 +30,11 @@ int main(void)
 	RG_RUN(test_rover_survives_a_hostile_world);
 	RG_RUN(test_rover_recovers_from_under_the_surface);
 	RG_RUN(test_rover_cameras);
+	RG_RUN(test_rover_view_registers_as_a_rover_view);
+	RG_RUN(test_rover_view_driver_camera_sits_in_the_drivers_head);
+	RG_RUN(test_rover_view_chase_sits_behind_and_above);
+	RG_RUN(test_rover_view_activation_switches_control_and_the_listener);
+	RG_RUN(test_rover_view_switching_modes_does_not_fly_the_camera);
 
 	RG_RUN(test_version_parses_release_tags);
 	RG_RUN(test_version_rejects_malformed_text);
