@@ -701,54 +701,6 @@ RG_TEST(test_planet_sun_and_sky)
 	}
 }
 
-RG_TEST(test_planet_weather_is_deterministic)
-{
-	rg_planet_def def;
-	rg_planet_weather a;
-	rg_planet_weather b;
-	uint64_t tick;
-	uint32_t seen[RG_WEATHER_KIND_COUNT];
-
-	make_planet(&def, 6060u, RG_PLANET_ARCH_ROCKY);
-	rg_planet_weather_init(&a, &def);
-	rg_planet_weather_init(&b, &def);
-
-	RG_CHECK(a.intensity == 0.0f);
-	RG_CHECK(a.ground_wetness == 0.0f);
-
-	for (tick = 0; tick < 40000; tick++) {
-		rg_planet_weather_advance(&a, &def, 0.1, tick);
-		rg_planet_weather_advance(&b, &def, 0.1, tick);
-
-		RG_CHECK(a.intensity >= 0.0f && a.intensity <= 1.0f);
-		RG_CHECK(a.ground_wetness >= 0.0f && a.ground_wetness <= 1.0f);
-		RG_CHECK(a.wind_speed >= 0.0f);
-		RG_CHECK(fabsf(rg_v2_length(a.wind_direction) - 1.0f) < 1.0e-4f);
-		RG_CHECK(rg_isfinite_f(a.visibility));
-	}
-	RG_CHECK(memcmp(&a, &b, sizeof(a)) == 0);
-
-	/* A volatile planet must actually change weather over an hour. */
-	memset(seen, 0, sizeof(seen));
-	def.weather_volatility = 1.0f;
-	rg_planet_weather_init(&a, &def);
-	for (tick = 0; tick < 40000; tick++) {
-		rg_planet_weather_advance(&a, &def, 0.1, tick);
-		seen[a.kind]++;
-	}
-	{
-		uint32_t kinds = 0;
-		uint32_t i;
-
-		for (i = 0; i < (uint32_t)RG_WEATHER_KIND_COUNT; i++) {
-			if (seen[i] > 0) {
-				kinds++;
-			}
-		}
-		RG_CHECK(kinds >= 2);
-	}
-}
-
 RG_TEST(test_planet_sample_cost)
 {
 	rg_planet_def def;

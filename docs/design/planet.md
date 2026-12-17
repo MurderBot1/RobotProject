@@ -14,10 +14,12 @@ y(x, z) = displacement(x, z) − (radius − sqrt(radius² − x² − z²)) + d
 ```
 
 So the ground falls away exactly as a sphere's does. On a 1 200 km planet the
-horizon is 1.5 km from a 2 m eye and 3.5 km from a 10 m one; a ridge 2 km out is
-drawn below the skyline, and the far terrain disappears over the horizon instead
-of fading into a fog wall. Streaming is capped at a quarter of the radius, where
-the formula above is still exact to millimetres.
+horizon, `sqrt(2Rh)`, is 2.2 km from a 2 m eye and 4.9 km from a 10 m one; a ridge
+2 km out is drawn below the skyline, and the far terrain disappears over the
+horizon instead of fading into a fog wall. Streaming is capped at a quarter of the
+radius, where the formula above is still exact to millimetres: it is evaluated in
+double in the rationalised form `d2 / (R + sqrt(R2 - d2))`, because the obvious
+form cancels and quantises the drop into 6 cm rings.
 
 `rg_planet_def_from_seed(seed, archetype)` derives the entire definition from the
 seed — relief amplitudes and frequencies, canyon and crater fields, terracing,
@@ -48,8 +50,13 @@ temperature, moisture, biome weights, vegetation density, strata phase, rock
 exposure and wetness in a single pass, because every consumer wants several of
 those together and evaluating the layers twice would double the cost.
 
-**Cost.** A sample is ~700 ns on the target machine. Physics calls it once per
-contact per sub-step, the chunk builder calls it once per vertex.
+**Cost.** A sample is ~1.7 microseconds: three relief evaluations at ~0.55 us each,
+because the normal is a forward difference of the same relief, plus two noise
+fields for the climate. Anything sampling thousands of points uses
+`rg_planet_height` (one evaluation) plus `rg_planet_climate_at` (two noise fields)
+instead; the chunk mesher builds a level-0 chunk that way in ~10.8 ms. The suite
+measures a sample as a *ratio* against a reference fBm timed in the same process,
+so a slow CI machine cannot fail it and an added octave still can.
 
 ### Agreement with physics
 
@@ -59,17 +66,21 @@ their vertices, so a mesh is the height field sampled on a grid and linearly
 interpolated. Two consequences, both tested:
 
 - The player's chunk is always level 0 (`player_level`), and level 0 is a 0.5 m
-  grid, so the ground underfoot differs from the physics surface by at most ~1 cm
-  in the worst sampled terrain.
-- `rg_planet_mesh_height` reproduces the *mesh* surface (triangle interpolation of
-  the same samples) for anything that must match the drawn surface to the
-  centimetre — foot placement, rover wheels, decals.
+  grid. Measured across all six archetypes: the drawn surface departs from the
+  height field by 2-25 mm on walkable ground, and by up to 0.30 m worst case
+  anywhere (terrace edges and canyon walls, where a 5 m bench cannot be drawn on a
+  0.5 m grid). On grid vertices the two are bit-identical.
+- `rg_planet_mesh_height` reproduces the *drawn* surface exactly: the triangle
+  interpolation of the same samples, on the same (0,0)-(1,1) diagonal the mesher
+  uses. Anything that must sit on what the player sees — feet, rover wheels,
+  decals — uses that, and the mesher test proves the drawn triangles agree with
+  it to 1.5e-5 m.
 
-There is deliberately no band-limiting by LOD. Band-limiting would make the
-physics surface and the drawn surface two different functions, which §11.1
-forbids. Far chunks therefore alias a little on their silhouette; that is the
-honest trade, and the mitigation is in shading (detail normals fade with distance)
-rather than in geometry.
+There is deliberately no band-limiting by LOD: band-limiting would make the
+physics surface and the drawn surface two different functions, and §11.1's
+guarantee is that the ground the player walks on is the ground that is drawn. Far
+chunks therefore alias slightly; the mitigation is in shading (detail normals fade
+with distance) rather than in geometry.
 
 ## Biomes
 
@@ -102,18 +113,39 @@ which is what keeps the cost flat while coverage grows 4× per level.
 ## Water, vegetation, weather
 
 - **Water** is a spherical sheet at `sea_level`, one curved grid per wet chunk,
-  drawn with the same node payload. Depth drives colour and shoreline foam; waves
-  are a pure function of position and time so the surface can be sampled headlessly.
+  drawn with the same node payload, at `rg_planet_water_height` with the sphere's
+  normal. Depth drives colour and a foam band at the shoreline. A dry planet reports
+  -inf for the sheet, so "is there water here" has one honest answer.
 - **Vegetation** is instanced per chunk: deterministic candidate points from a
   chunk-keyed hash, kept where slope, altitude, water depth and biome weight allow,
   batched by growth kind. Density and height come from the planet definition, so a
   sterile planet really has nothing growing on it.
-- **Weather** is a seeded state machine (clear → haze → dust → storm → rain) on a
-  day-length clock, feeding fog density and colour, cloud coverage and drift,
-  exposure, wind and lightning into `rg_planet_sky_state`. The sky itself is the
-  analytic Rayleigh/Mie model the renderer already draws, with per-planet
-  coefficients so an alien atmosphere scatters the right colour, and per-biome
-  horizon tint.
+- **Weather** is a first-class system, not a shader flourish. Eight kinds - clear,
+  haze, dust, electrical storm, rain, ash, snow, fog bank - chosen by a state
+  machine whose weights come from the planet's seed, its archetype and *the biome
+  under the player*: ash belongs to a volcanic world, snow to an icy one, dust to a
+  dust flat, rain and fog to a moss world. The same state is worth less where the
+  ground cannot support it, which is what `rg_planet_weather_local` computes.
+  - *It ramps, it does not snap.* A state draws its duration once, when it begins,
+    scaled to the planet's day (so a day has a handful of storms, not hundreds of
+    four-minute flicks), and intensity eases in over the first fifth and out over
+    the last eighth. The regression test asserts no frame-to-frame jump above 0.03
+    and that both rises and falls happen.
+  - *It is deterministic* in (seed, position, tick) for a fixed `dt` sequence, so a
+    mission's weather is reproducible and a headless test can drive it.
+  - *Wind reaches the machines.* `rg_planet_wind_at` returns a velocity in m/s with
+    vertical shear, gust turbulence and shelter in a hollow: that is the vector the
+    drone and rover flight models take, and it is what drives the dust.
+  - *It reaches the picture.* Visibility shortens, fog density and colour follow,
+    the sun dims, the sky loses its colour to ash or snow, cloud coverage and drift
+    rise, exposure opens up, and ground wetness integrates from rain.
+  - *It reaches the audio.* `rg_planet_weather_audio_state` gives the mixer wind,
+    rain, thunder, rumble, grit and gust levels; the planet never synthesises, and
+    `rg_planet_sky_thunder_chance` is the one shared answer to "is there a strike
+    this frame".
+  The sky itself is the analytic Rayleigh/Mie model the renderer already draws, with
+  per-planet coefficients so an alien atmosphere scatters the right colour and a
+  per-weather tint over the top.
 
 ## Integration points the renderer thread needs
 
