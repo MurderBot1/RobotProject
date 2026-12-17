@@ -568,9 +568,12 @@ static void rg_job_submit(rg_job_system *system, rg_job_desc desc)
 	task.group = desc.group;
 
 	if (!task.function) {
-		/* Nothing to run, but the counter still has to see the completion or a
-		   waiter would hang forever. */
-		rg_job_complete(system, task);
+		/* Nothing to run. The counter still has to see a completion or a waiter
+		   would hang forever, but this job never entered the outstanding count, so
+		   the accounting must not be touched. */
+		if (task.counter) {
+			rg_counter_decrement(task.counter);
+		}
 		return;
 	}
 
@@ -906,7 +909,7 @@ uint32_t rg_job_worker_count(const rg_job_system *system)
 
 rg_job_stats rg_job_get_stats(const rg_job_system *system)
 {
-	rg_job_stats stats = { 0, 0, 0, 0 };
+	rg_job_stats stats = { 0, 0, 0, 0, 0 };
 
 	if (!system) {
 		return stats;
@@ -914,6 +917,7 @@ rg_job_stats rg_job_get_stats(const rg_job_system *system)
 
 	stats.submitted = atomic_load_explicit(&system->submitted, memory_order_relaxed);
 	stats.completed = atomic_load_explicit(&system->completed, memory_order_relaxed);
+	stats.outstanding = atomic_load_explicit(&system->outstanding, memory_order_relaxed);
 	stats.stolen = atomic_load_explicit(&system->stolen, memory_order_relaxed);
 	stats.waited = atomic_load_explicit(&system->waited, memory_order_relaxed);
 	return stats;

@@ -174,6 +174,8 @@ rg_vec3 rg_mat4_transform_direction(rg_mat4 m, rg_vec3 d);
 void rg_mat4_basis(rg_mat4 m, rg_vec3 *right, rg_vec3 *up, rg_vec3 *forward);
 rg_vec3 rg_mat4_translation(rg_mat4 m);
 rg_mat4 rg_mat4_from_transform(rg_transform t);
+/* Decomposes a TRS matrix. Scale comes from the column lengths, so it must be
+   positive: a mirrored transform decomposes to its unmirrored equivalent. */
 rg_transform rg_mat4_to_transform(rg_mat4 m);
 
 /* --- quaternion --- */
@@ -190,6 +192,7 @@ rg_quat rg_quat_slerp(rg_quat a, rg_quat b, float t);
 rg_quat rg_quat_from_to(rg_vec3 from, rg_vec3 to);
 rg_vec3 rg_quat_rotate_vec3(rg_quat q, rg_vec3 v);
 rg_mat4 rg_quat_to_mat4(rg_quat q);
+/* Rotation only: the 3x3 block lives in the upper-left of an rg_mat4. */
 rg_mat4 rg_quat_to_mat3(rg_quat q);
 rg_quat rg_quat_from_mat4(rg_mat4 m);
 /* The three basis vectors a rotation produces, i.e. its local axes in world space. */
@@ -222,7 +225,7 @@ rg_vec3 rg_aabb_extents(rg_aabb box);
 float rg_aabb_radius(rg_aabb box);
 rg_aabb rg_aabb_transform(rg_aabb box, rg_mat4 m);
 bool rg_aabb_ray(rg_aabb box, rg_ray ray, float max_distance, float *out_t);
-/* Slab test against an axis-aligned unit cube scaled and translated by the AABB. */
+/* Slab test that reports the distance at which the ray leaves the box. */
 bool rg_aabb_ray_inside(rg_aabb box, rg_ray ray, float max_distance, float *out_t);
 
 rg_sphere rg_sphere_at(rg_vec3 center, float radius);

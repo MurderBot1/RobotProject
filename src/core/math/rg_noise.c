@@ -522,10 +522,13 @@ float rg_tileable_fbm2(rg_fbm_desc desc, float x, float y, float period)
 
 	rg_fbm_normalise(&desc);
 	frequency = desc.frequency;
-	lattice_period = floorf(period + 0.5f);
+	/* The lattice wraps every `period` cells, and a cell spans 1/frequency in
+	   input space, so the seamless input-space period is period / frequency: the
+	   lattice period has to carry the frequency or only frequency 1 tiles. */
+	lattice_period = floorf(period + 0.5f) * (frequency > 0.0f ? frequency : 1.0f);
 
 	for (octave = 0; octave < desc.octaves; octave++) {
-		int32_t wrap = (int32_t)lattice_period;
+		int32_t wrap = (int32_t)floorf(lattice_period + 0.5f);
 
 		if (wrap < 1) {
 			wrap = 1;

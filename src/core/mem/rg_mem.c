@@ -124,18 +124,6 @@ void *rg_arena_alloc_zero(rg_arena *arena, size_t size, size_t align)
 	return memory;
 }
 
-void *rg_arena_alloc_or_abort(rg_arena *arena, size_t size, size_t align)
-{
-	void *memory = rg_arena_alloc(arena, size, align);
-
-	if (!memory) {
-		/* Startup code; there is no frame to fail, and a null dereference later
-		   would hide which allocation was too large. */
-		abort();
-	}
-	return memory;
-}
-
 char *rg_arena_strdup(rg_arena *arena, const char *text)
 {
 	size_t length;

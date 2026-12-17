@@ -50,8 +50,6 @@ bool rg_arena_create(rg_arena *arena, size_t capacity, const char *name);
 void rg_arena_release(rg_arena *arena);
 void *rg_arena_alloc(rg_arena *arena, size_t size, size_t align);
 void *rg_arena_alloc_zero(rg_arena *arena, size_t size, size_t align);
-/* Allocates without checking for overflow; for startup code only. */
-void *rg_arena_alloc_or_abort(rg_arena *arena, size_t size, size_t align);
 char *rg_arena_strdup(rg_arena *arena, const char *text);
 size_t rg_arena_remaining(const rg_arena *arena);
 rg_arena_mark rg_arena_mark_save(const rg_arena *arena);

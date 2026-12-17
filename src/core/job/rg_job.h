@@ -60,8 +60,11 @@ void rg_job_system_destroy(rg_job_system *system);
 void rg_job_system_wait_idle(rg_job_system *system);
 uint32_t rg_job_worker_count(const rg_job_system *system);
 
-/* Counters count down to zero and auto-release. A counter created on the stack by
-   the caller keeps its results readable with rg_job_counter_wait. */
+/* Counters count down to zero and wake their waiters. They are pooled, so every
+   counter from rg_job_counter_create must be handed back with
+   rg_job_counter_release, which is also what returns it to the pool; a counter
+   that is never released leaks a pool slot (there are 4096) and parallel_for
+   silently falls back to running inline once they run out. */
 rg_job_counter *rg_job_counter_create(rg_job_system *system, uint32_t initial);
 void rg_job_counter_add(rg_job_system *system, rg_job_counter *counter, uint32_t count);
 /* Blocks the calling thread, which runs jobs while it waits. */
@@ -72,8 +75,8 @@ void rg_job_counter_release(rg_job_system *system, rg_job_counter *counter);
 
 void rg_job_run(rg_job_system *system, rg_job_desc desc);
 void rg_job_run_many(rg_job_system *system, const rg_job_desc *descs, uint32_t count);
-/* Splits [0, count) into batches and runs them in parallel. count 0 or 1 runs
-   inline on the calling thread. Returns once every batch finished. */
+/* Splits [0, count) into batches and runs them in parallel. count 0 does nothing;
+   count 1 runs inline on the calling thread. Returns once every batch finished. */
 void rg_job_parallel_for(rg_job_system *system, uint32_t count, uint32_t batch_size,
 			 rg_job_range_fn function, void *data);
 /* Waits for every job submitted so far, running work on this thread meanwhile. */
@@ -82,6 +85,8 @@ void rg_job_wait_all(rg_job_system *system);
 typedef struct {
 	uint64_t submitted;
 	uint64_t completed;
+	/* Jobs accepted but not finished yet; zero at rest. */
+	uint64_t outstanding;
 	uint64_t stolen;
 	uint64_t waited;
 } rg_job_stats;

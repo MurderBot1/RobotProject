@@ -865,7 +865,8 @@ bool rg_png_read_file(const char *path, rg_image *out_image)
 	}
 
 	if (!GetFileSizeEx(file, &file_size) || file_size.QuadPart <= 0 ||
-	    file_size.QuadPart > (LONGLONG)(SIZE_MAX / 2)) {
+	    file_size.QuadPart > (LONGLONG)(SIZE_MAX / 2) ||
+	    file_size.QuadPart > (LONGLONG)0x7fffffffu) {
 		CloseHandle(file);
 		return false;
 	}

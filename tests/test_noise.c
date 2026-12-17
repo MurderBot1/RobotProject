@@ -119,6 +119,13 @@ RG_TEST(test_noise_determinism)
 		RG_CHECK(rg_tileable_fbm2(desc, 0.25f, 0.5f, 8.0f) ==
 			 rg_tileable_fbm2(desc, 0.25f, 8.5f, 8.0f));
 		/* Seam continuity: the last step before the wrap lines up with the first. */
+		/* The seamless period is `period` in input space at any frequency, not
+		   only at frequency 1: the lattice wraps every `period` cells and a cell is
+		   1/frequency wide. */
+		desc.frequency = 0.25f;
+		RG_CHECK(fabsf(rg_tileable_fbm2(desc, 0.25f, 0.5f, 8.0f) -
+			       rg_tileable_fbm2(desc, 0.25f + 8.0f, 0.5f, 8.0f)) < 1e-4f);
+		desc.frequency = 1.0f;
 		RG_CHECK(fabsf(rg_tileable_fbm2(desc, 7.999f, 0.5f, 8.0f) -
 			       rg_tileable_fbm2(desc, 0.0f, 0.5f, 8.0f)) < 0.05f);
 		/* And the field still varies inside one period. */

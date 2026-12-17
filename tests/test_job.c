@@ -438,6 +438,25 @@ RG_TEST(test_job_nested)
 		RG_CHECK_INT(leaves, 4 * (16 * 2 + 1));
 	}
 
+	/* A job with no function must not disturb the outstanding accounting: it never
+	   entered it, so it must not leave it, or the next wait spins forever. */
+	{
+		rg_job_system *plain = rg_job_system_create(1);
+		rg_job_desc empty;
+		rg_job_stats before;
+		rg_job_stats after;
+
+		RG_CHECK(plain != NULL);
+		memset(&empty, 0, sizeof empty);
+		before = rg_job_get_stats(plain);
+		rg_job_run(plain, empty);
+		rg_job_wait_all(plain);
+		after = rg_job_get_stats(plain);
+		RG_CHECK_INT(after.outstanding, before.outstanding);
+		RG_CHECK_INT(after.completed, before.completed);
+		rg_job_system_destroy(plain);
+	}
+
 	rg_job_system_wait_idle(system);
 	rg_job_system_destroy(system);
 }
