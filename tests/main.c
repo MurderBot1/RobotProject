@@ -45,6 +45,16 @@ int main(void)
 		}
 	}
 
+	RG_RUN(test_planet_mesh_capacity_is_exact);
+	RG_RUN(test_planet_mesh_vertices_sit_on_the_surface);
+	RG_RUN(test_planet_mesh_draws_the_mesh_height);
+	RG_RUN(test_planet_mesh_skirts_seal_a_level_step);
+	RG_RUN(test_planet_mesh_skirts_face_outward);
+	RG_RUN(test_planet_mesh_sky_ao_is_continuous);
+	RG_RUN(test_planet_mesh_water_sheet);
+	RG_RUN(test_planet_mesh_vegetation);
+	RG_RUN(test_planet_mesh_triangles_are_sound);
+	RG_RUN(test_planet_mesh_build_cost);
 	printf("tests: %d checks, %d failures\n", rg_tests.checks, rg_tests.failures);
 	return rg_tests.failures == 0 ? 0 : 1;
 }
