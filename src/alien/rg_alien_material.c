@@ -269,8 +269,14 @@ bool rg_alien_maps_build_hide(rg_gfx *gfx, const rg_alien_surface *surface, floa
 	}
 	rg_mat_desc_default(RG_MAT_HIDE, &desc);
 	desc.seed = surface->pattern_seed;
-	desc.tint = surface->skin_albedo;
+	/* A hide family authored for rock-scale lighting is far darker than a
+	 * creature should be at 1:1: lift the genome's own colour towards neutral and
+	 * brighten it, then let the ORM pack decide the sheen. */
+	desc.tint = rg_v3(surface->skin_albedo.x * 0.70f + 0.30f * surface->shell_albedo.x + 0.16f,
+			  surface->skin_albedo.y * 0.70f + 0.30f * surface->shell_albedo.y + 0.15f,
+			  surface->skin_albedo.z * 0.70f + 0.30f * surface->shell_albedo.z + 0.14f);
 	desc.accent = surface->shell_albedo;
+	desc.roughness_bias = 0.14f;
 	desc.tile_metres = tile_metres > 0.02f ? tile_metres : 0.5f;
 	desc.normal_strength = 0.9f;
 	if (rg_mat_generate(&desc, size, &maps, &arena)) {
