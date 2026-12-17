@@ -1300,12 +1300,15 @@ static void demo_update_views(rg_game *game, float alpha)
 static void demo_draw_scene(rg_game *game, uint32_t view_index)
 {
 	rg_component_view renderables = rg_scene_view(game->scene, game->type_renderable);
+	bool scene_owns_ground = game->scene_desc != NULL && game->scene_desc->owns_ground;
 	uint32_t i;
 
-	for (i = 0; i < game->chunk_count; i++) {
-		if (game->chunks[i].mesh != RG_MESH_NONE) {
-			rg_gfx_draw(game->gfx, view_index, game->chunks[i].mesh, game->material_terrain,
-				    rg_mat4_identity());
+	if (!scene_owns_ground) {
+		for (i = 0; i < game->chunk_count; i++) {
+			if (game->chunks[i].mesh != RG_MESH_NONE) {
+				rg_gfx_draw(game->gfx, view_index, game->chunks[i].mesh,
+					    game->material_terrain, rg_mat4_identity());
+			}
 		}
 	}
 

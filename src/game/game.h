@@ -99,6 +99,9 @@ typedef struct rg_demo_scene {
 	/* Rebuilds content this scene owns once meshes and textures are resident,
 	   and again whenever the scene is re-selected. Optional: may be NULL. */
 	void (*reset)(void);
+	/* Set when the scene draws its own ground, so the demo skips the stand-in
+	   terrain: two grounds at once is not a picture of either. */
+	bool owns_ground;
 } rg_demo_scene;
 
 #define RG_DEMO_SCENE(id) const rg_demo_scene rg_scene_##id##_desc
