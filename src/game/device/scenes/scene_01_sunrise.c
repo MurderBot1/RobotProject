@@ -5,7 +5,7 @@
    on high ground west of the origin and looks east down into the valley. */
 
 static const rg_demo_sky sunrise_sky = {
-	.elevation_deg = 7.5f,
+	.elevation_deg = 14.0f,
 	.azimuth_deg = 96.0f,
 	.sun_color = { 1.0f, 0.62f, 0.34f },
 	.sun_intensity = 3.6f,

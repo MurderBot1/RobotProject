@@ -4,7 +4,7 @@
    multi-view path, since the inset is a second view of the same scene. */
 
 static const rg_demo_sky dusk_sky = {
-	.elevation_deg = 3.0f,
+	.elevation_deg = 9.0f,
 	.azimuth_deg = 250.0f,
 	.sun_color = { 1.0f, 0.45f, 0.26f },
 	.sun_intensity = 4.2f,
