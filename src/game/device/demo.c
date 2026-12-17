@@ -850,31 +850,30 @@ static void spawn_drone_showcase(rg_game *game)
 			rg_diag_log("demo: drone materials arena refused");
 			return;
 		}
-		/* The library implements painted metal, rubber and the organics today; the
-		   other families are declared but not yet generated, and asking for one
-		   returns no material at all. So each slot is painted metal or rubber and the
-		   family's own roughness comes from its ORM pack, while tint, wear and tile
-		   size are what separate an anodised arm from a machined mount. */
+		/* One family per surface, so the roughness band, the metalness and the relief
+		   come from the family that is supposed to own them; tint, wear and tile size
+		   only say which alloy or which paint. The indicator stays painted metal with
+		   an emissive level, because an emitter is a level rather than a surface. */
 		drone_material(game, &arena, RG_DRONE_MATERIAL_HULL, RG_MAT_PAINTED_METAL, 7u,
 			       rg_v3(0.235f, 0.240f, 0.230f), rg_v3(0.36f, 0.37f, 0.38f), 1.20f,
 			       0.35f, 0.0f);
 		drone_material(game, &arena, RG_DRONE_MATERIAL_PAINT, RG_MAT_PAINTED_METAL, 11u,
 			       rg_v3(0.60f, 0.235f, 0.045f), rg_v3(0.30f, 0.30f, 0.31f), 0.90f,
 			       0.50f, 0.0f);
-		drone_material(game, &arena, RG_DRONE_MATERIAL_ARM, RG_MAT_PAINTED_METAL, 13u,
-			       rg_v3(0.105f, 0.108f, 0.112f), rg_v3(0.30f, 0.31f, 0.32f), 0.50f,
+		drone_material(game, &arena, RG_DRONE_MATERIAL_ARM, RG_MAT_ANODISED, 13u,
+			       rg_v3(0.105f, 0.108f, 0.112f), rg_v3(0.30f, 0.31f, 0.32f), 0.80f,
 			       0.25f, 0.0f);
-		drone_material(game, &arena, RG_DRONE_MATERIAL_ALLOY, RG_MAT_PAINTED_METAL, 17u,
-			       rg_v3(0.42f, 0.43f, 0.44f), rg_v3(0.34f, 0.35f, 0.36f), 0.40f, 0.15f,
+		drone_material(game, &arena, RG_DRONE_MATERIAL_ALLOY, RG_MAT_MACHINED_METAL, 17u,
+			       rg_v3(0.42f, 0.43f, 0.44f), rg_v3(0.34f, 0.35f, 0.36f), 1.30f, 0.15f,
 			       0.0f);
-		drone_material(game, &arena, RG_DRONE_MATERIAL_ROTOR, RG_MAT_PAINTED_METAL, 19u,
-			       rg_v3(0.050f, 0.052f, 0.055f), rg_v3(0.16f, 0.16f, 0.17f), 0.35f,
+		drone_material(game, &arena, RG_DRONE_MATERIAL_ROTOR, RG_MAT_CARBON, 19u,
+			       rg_v3(0.050f, 0.052f, 0.055f), rg_v3(0.16f, 0.16f, 0.17f), 0.95f,
 			       0.10f, 0.0f);
-		drone_material(game, &arena, RG_DRONE_MATERIAL_LENS, RG_MAT_PAINTED_METAL, 23u,
-			       rg_v3(0.030f, 0.034f, 0.040f), rg_v3(0.55f, 0.62f, 0.68f), 0.30f,
+		drone_material(game, &arena, RG_DRONE_MATERIAL_LENS, RG_MAT_GLASS, 23u,
+			       rg_v3(0.030f, 0.034f, 0.040f), rg_v3(0.55f, 0.62f, 0.68f), 0.50f,
 			       0.0f, 0.0f);
-		drone_material(game, &arena, RG_DRONE_MATERIAL_TURRET, RG_MAT_PAINTED_METAL, 29u,
-			       rg_v3(0.075f, 0.077f, 0.080f), rg_v3(0.28f, 0.29f, 0.30f), 0.50f,
+		drone_material(game, &arena, RG_DRONE_MATERIAL_TURRET, RG_MAT_GUNMETAL, 29u,
+			       rg_v3(0.075f, 0.077f, 0.080f), rg_v3(0.28f, 0.29f, 0.30f), 0.90f,
 			       0.40f, 0.0f);
 		drone_material(game, &arena, RG_DRONE_MATERIAL_RUBBER, RG_MAT_RUBBER, 31u,
 			       rg_v3(0.055f, 0.055f, 0.057f), rg_v3(0.12f, 0.12f, 0.12f), 0.40f,
