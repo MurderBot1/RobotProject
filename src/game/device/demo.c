@@ -926,36 +926,6 @@ static void spawn_drone_showcase(rg_game *game)
 	rg_scene_flush_destroys(game->scene);
 	rg_scene_update_hierarchy(game->scene);
 
-	{
-		uint32_t i;
-
-		for (i = 0; i < RG_DRONE_MATERIAL_COUNT; ++i) {
-			const rg_drone_mesh_slot *part = &g_drone_mesh.slots[i];
-
-			{
-				rg_vec3 lo = rg_v3(1e30f, 1e30f, 1e30f);
-				rg_vec3 hi = rg_v3(-1e30f, -1e30f, -1e30f);
-				uint32_t v;
-
-				for (v = 0; v < part->vertex_count; ++v) {
-					rg_vec3 q = g_drone_vertices[part->first_vertex + v].position;
-
-					lo.x = q.x < lo.x ? q.x : lo.x;
-					lo.y = q.y < lo.y ? q.y : lo.y;
-					lo.z = q.z < lo.z ? q.z : lo.z;
-					hi.x = q.x > hi.x ? q.x : hi.x;
-					hi.y = q.y > hi.y ? q.y : hi.y;
-					hi.z = q.z > hi.z ? q.z : hi.z;
-				}
-				rg_diag_log("demo: drone slot %u verts=%u mesh=%llu material=%llu aabb lo=(%f %f %f) hi=(%f %f %f)",
-					    i, part->vertex_count,
-					    (unsigned long long)g_drone.meshes[i],
-					    (unsigned long long)g_drone.materials[i], lo.x, lo.y, lo.z,
-					    hi.x, hi.y, hi.z);
-			}
-		}
-	}
-
 	g_drone.ready = true;
 }
 
@@ -1717,23 +1687,7 @@ static bool demo_render_frame(rg_game *game, double frame_seconds)
 	   begun: it owns the camera, the sky and the fog, and may append the squad map
 	   as a second view. Only a capture hands the camera to the scene; an
 	   interactive run keeps the camera the player is driving. */
-	{
-		bool applied = rg_demo_apply_scene_frame(&frame, game->scene_desc,
-							 game->capture_mode);
-
-		if (game->capture_mode) {
-			rg_diag_log("demo: apply probe scene='%s' applied=%d cam=(%f %f %f) fov=%f",
-				    game->scene_desc ? game->scene_desc->name : "?", applied ? 1 : 0,
-				    frame.views[0].position.x, frame.views[0].position.y,
-				    frame.views[0].position.z, frame.views[0].fov_y);
-		}
-	}
-	if (game->capture_mode) {
-		rg_diag_log("demo: frame probe scene='%s' hook=%d views=%u",
-			    game->scene_desc ? game->scene_desc->name : "?",
-			    (game->scene_desc && game->scene_desc->frame) ? 1 : 0,
-			    frame.view_count);
-	}
+	rg_demo_apply_scene_frame(&frame, game->scene_desc, game->capture_mode);
 
 	rg_gfx_frame_begin(game->gfx, &frame);
 
@@ -1894,19 +1848,6 @@ bool rg_game_frame(rg_game *game, rg_input *input, double frame_seconds)
 		game->capture_wait--;
 		if (game->capture_wait == CAPTURE_SETTLE_FRAMES) {
 			char path[512];
-
-			{
-				const rg_transform_component *t = rg_scene_get_const(
-					game->scene, g_drone.entities[0], game->type_transform);
-
-				rg_diag_log("demo: capture probe renderables=%u live=%u drone=(%f %f %f) hull=(%f %f %f)",
-					    rg_scene_count(game->scene, game->type_renderable),
-					    rg_scene_live_count(game->scene), g_drone_origin.x,
-					    g_drone_origin.y, g_drone_origin.z,
-					    t ? t->world.position.x : -999.0f,
-					    t ? t->world.position.y : -999.0f,
-					    t ? t->world.position.z : -999.0f);
-			}
 
 			if (game->config.capture_file) {
 				snprintf(path, sizeof path, "%s", game->config.capture_file);
