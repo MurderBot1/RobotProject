@@ -454,6 +454,10 @@ that a device-less CI run builds and tests the logic.
 - **Owns**: suspension geometry, wheel friction curves, chassis model, rover AI.
 - **Guaranteed**: raycast ground probes at a fixed step, contact points in world
   space, terrain collision through the same heightfield the renderer draws.
+- **Rigid body**: because §8 exposes `rg_phys_apply_force_at` as a linear force with
+  no rotational integration, the rover integrates its own body and resolves its own
+  wheel contact behind a single raycast seam, and binds that seam to `rg_phys` when
+  the physics layer lands so its queries and collisions come from the one world.
 
 ### 11.5 Aliens
 

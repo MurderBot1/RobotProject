@@ -53,9 +53,13 @@ terminal velocity is finite in every direction. Angular velocity is damped too â
 the machine does not spin forever.
 
 **Gravity** is applied by the physics layer, not here; this module reports the force
-it wants and the adapter applies it. Until `rg_phys_*` lands I evaluate the same
-forces internally so the model is testable now; the adapter replaces those two
-calls with `rg_phys_thrust_force` / `rg_phys_drag_force` and nothing else changes.
+it wants and the adapter applies it. Lift and drag come from that layer already:
+`rg_drone_forces_eval` calls `rg_phys_thrust_force` for the thrust vector and
+`rg_phys_drag_force` twice over the body-local air velocity, once with the horizontal
+cross-section and once with the vertical, taking each axis' component from the call
+that has its area. So there is one definition of the lift and drag laws in the engine,
+and `tests/test_drone_physics.c` pins the airframe's forces to it â€” if either side
+changes its convention, that test fails rather than the handling drifting quietly.
 
 **Mass and inertia from modules.** Hull mass plus whatever is fitted. The inertia
 tensor is a box plus point masses at the module mounts (parallel axis), which is

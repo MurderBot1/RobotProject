@@ -3,10 +3,7 @@
 #include <math.h>
 
 #include "drone/rg_drone_internal.h"
-
-/* Air density at the reference planet's surface, kg/m^3. Drag is evaluated against
-   air velocity, so wind and ground speed stay distinct quantities. */
-#define RG_DRONE_AIR_DENSITY 1.225f
+#include "phys/rg_phys.h"
 
 /* Rotor reaction torque per newton of thrust difference. A 12-inch prop is near
    0.02 m; it only has to be plausible, because yaw authority is capped separately
@@ -511,20 +508,22 @@ static rg_vec3 drag_force(const rg_drone *drone, rg_vec3 air_velocity)
 	const rg_drone_config *c = &drone->config;
 	rg_vec3 local = rg_quat_rotate_vec3(rg_quat_conjugate(drone->state.orientation),
 					    air_velocity);
-	float speed = rg_v3_length(local);
-	float scale;
-	rg_vec3 force;
+	rg_vec3 horizontal;
+	rg_vec3 vertical;
 
-	if (speed < 1e-4f) {
+	if (rg_v3_length(local) < 1e-4f) {
 		return rg_v3(0.0f, 0.0f, 0.0f);
 	}
 
-	scale = 0.5f * RG_DRONE_AIR_DENSITY * c->drag_coefficient * speed;
-	force.x = -scale * c->drag_area_horizontal * local.x;
-	force.y = -scale * c->drag_area_vertical * local.y;
-	force.z = -scale * c->drag_area_horizontal * local.z;
+	/* The airframe presents a different cross-section upright and flat, so the shared
+	   quadratic drag is evaluated twice on the body-local air velocity and each axis
+	   takes its component from the call that has its area. The law reads the body-local
+	   speed either way, which is the quantity the quadratic integrates over. */
+	horizontal = rg_phys_drag_force(local, c->drag_coefficient, c->drag_area_horizontal);
+	vertical = rg_phys_drag_force(local, c->drag_coefficient, c->drag_area_vertical);
 
-	return rg_quat_rotate_vec3(drone->state.orientation, force);
+	return rg_quat_rotate_vec3(drone->state.orientation,
+				   rg_v3(horizontal.x, vertical.y, horizontal.z));
 }
 
 void rg_drone_forces_eval(const rg_drone *drone, const rg_drone_input *input, rg_drone_forces *out)
@@ -533,7 +532,6 @@ void rg_drone_forces_eval(const rg_drone *drone, const rg_drone_input *input, rg
 	rg_drone_input neutral = rg_drone_input_hover(drone);
 	const rg_drone_input *fly = input ? input : &neutral;
 	float thrust_total = 0.0f;
-	rg_vec3 up;
 	rg_vec3 air;
 	float mass;
 
@@ -543,10 +541,10 @@ void rg_drone_forces_eval(const rg_drone *drone, const rg_drone_input *input, rg
 		thrust_total += drone->state.rotor[i] * c->rotor_max_thrust;
 	}
 
-	up = rg_quat_up(drone->state.orientation);
 	air = rg_v3_sub(drone->state.velocity, drone->state.wind);
 
-	out->force_world = rg_v3_add(rg_v3_scale(up, thrust_total), drag_force(drone, air));
+	out->force_world = rg_v3_add(rg_phys_thrust_force(drone->state.orientation, thrust_total),
+				     drag_force(drone, air));
 
 	mass = rg_drone_mass(drone);
 	if (mass < 1e-3f) {

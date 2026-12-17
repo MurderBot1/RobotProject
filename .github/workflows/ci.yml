@@ -1,16 +1,23 @@
 name: CI
 
+# One gate, three entry points:
+#   pull_request  a PR is built and tested; on green auto-merge is enabled
+#   pull_request  (closed) the merge landed: start the release for that commit
+#   merge_group   reserved for a merge queue; runs the same gate on the queued
+#                 commits merged into current main
+#   push (main)   the commit that landed
+#
 # ready_for_review is explicit: the default pull_request event types do not
-# include it, so a draft that is later marked ready would never start a run and
-# the auto-merge job would never see it.
+# include it, so a draft that is later marked ready would never start a run.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, closed]
+  merge_group:
   push:
     branches: [main]
 
-# GITHUB_TOKEN only: the auto-merge job needs to write to the PR and to dispatch
-# the release workflow after merging.
+# GITHUB_TOKEN only: the enqueue job enables auto-merge on the PR, and the
+# release job starts release.yml for the merge commit.
 permissions:
   contents: write
   pull-requests: write
@@ -18,15 +25,18 @@ permissions:
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # A superseded pull_request run is waste. A merge_group run is the queue's
+  # validation of a queued entry and is never cancelled from here.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-test:
+    # This name is the required status check on main, in both the pull_request
+    # and the merge_group run. Renaming it disables the gate on main.
     name: Build and test (MinGW GCC)
+    # A closed pull request has nothing left to build.
+    if: github.event.action != 'closed'
     runs-on: windows-latest
-    outputs:
-      tests_passed: ${{ steps.tests.outputs.passed }}
-      tested_sha: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@v4
 
@@ -67,14 +77,12 @@ jobs:
         run: grep -a -q "0.1.0-dev" bin/Release/RobotGame.exe
 
       - name: Run tests
-        id: tests
         shell: msys2 {0}
         run: |
           set -euo pipefail
           timeout 300 ./bin/Debug/rgtests.exe | tee debug-tests.log
           timeout 300 ./bin/Release/rgtests.exe | tee release-tests.log
           grep -Eq 'tests: [0-9]+ checks, 0 failures' release-tests.log
-          echo "passed=true" >> "$GITHUB_OUTPUT"
 
       - name: Upload test logs
         if: always()
@@ -86,73 +94,99 @@ jobs:
             release-tests.log
           if-no-files-found: ignore
 
-  auto-merge:
-    name: Auto-merge the tested pull request
+  enqueue:
+    name: Enable auto-merge on the tested pull request
     needs: build-test
-    # Only when tests really ran and passed on this pull request: drafts and
-    # commits whose test job never reported are left alone.
+    # The required status check on main is what gates a landing: a pull request
+    # that passes it here enables auto-merge with a merge commit, and GitHub
+    # merges it as soon as the required checks are green. This job never merges
+    # anything itself, so there is one path into main and one merge method.
+    #
+    # A draft never merges, and neither does a stacked pull request: its base is
+    # another branch, so merging it puts work into a branch main has never seen
+    # (that is how #19 was squashed into #14's branch and stranded it). A stack
+    # is its owner's to land: retarget to main once the parent merges.
     if: |
       github.event_name == 'pull_request' &&
       github.event.pull_request.draft == false &&
-      needs.build-test.result == 'success' &&
-      needs.build-test.outputs.tests_passed == 'true'
+      github.event.pull_request.base.ref == 'main' &&
+      needs.build-test.result == 'success'
     runs-on: ubuntu-latest
     steps:
-      - name: Merge the tested head commit
+      - name: Enable auto-merge
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
-          TESTED_SHA: ${{ needs.build-test.outputs.tested_sha }}
         run: |
-          set -euo pipefail
-          head_sha="$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)"
-          if [ "$head_sha" != "$TESTED_SHA" ]; then
-            echo "PR head is now $head_sha but tests ran on $TESTED_SHA; leaving the merge to the next run."
+          set -uo pipefail
+          # Idempotent: a second run for the same PR (a new push, a re-run) is
+          # not an error if auto-merge is already enabled or the PR has landed.
+          already() {
+            local method state
+            method="$(gh api "repos/$REPO/pulls/$PR" --jq '.auto_merge.method // ""')"
+            state="$(gh api "repos/$REPO/pulls/$PR" --jq '.state // ""')"
+            [ -n "$method" ] || [ "$state" = "closed" ]
+          }
+          if already; then
+            echo "PR #$PR is already auto-merging or already merged"
             exit 0
           fi
-          for attempt in 1 2 3 4 5; do
-            if gh pr merge "$PR" --repo "$REPO" --squash --match-head-commit "$TESTED_SHA" \
-                 --subject "$(gh api "repos/$REPO/pulls/$PR" --jq .title) (#$PR)"; then
-              echo "merged $TESTED_SHA"
-              exit 0
-            fi
-            echo "merge attempt $attempt failed; retrying"
-            sleep 10
-          done
-          echo "could not merge $PR" >&2
+          if gh pr merge "$PR" --repo "$REPO" --auto --merge; then
+            echo "auto-merge enabled for PR #$PR"
+            exit 0
+          fi
+          if already; then
+            echo "PR #$PR is already auto-merging or already merged"
+            exit 0
+          fi
+          echo "could not enable auto-merge for PR #$PR" >&2
           exit 1
 
-      - name: Start the release workflow for the merge commit
+  release:
+    name: Start the release for the merge that landed
+    # A merge performed by the auto-merge service starts no push workflow, so the
+    # release is started here, once per merged pull request, for the merge commit
+    # it produced. release.yml is driven by workflow_dispatch only: one path,
+    # so a landing ships exactly one release and a merge nobody observed ships
+    # none that could double up with this one.
+    if: |
+      github.event_name == 'pull_request' &&
+      github.event.action == 'closed' &&
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.base.ref == 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch release.yml for the merge commit
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          TESTED_SHA: ${{ needs.build-test.outputs.tested_sha }}
+          PR: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          # A merge performed with GITHUB_TOKEN starts no workflow runs, so the
-          # release is dispatched explicitly against the new main commit, once
-          # that commit is what main points at and the workflow is visible there.
-          main_sha="$TESTED_SHA"
-          for _ in $(seq 1 30); do
-            main_sha="$(gh api "repos/$REPO/branches/main" --jq .commit.sha)"
-            [ "$main_sha" != "$TESTED_SHA" ] && break
-            sleep 2
-          done
-          if [ "$main_sha" = "$TESTED_SHA" ]; then
-            echo "main never advanced past $TESTED_SHA" >&2
+          merge_sha="$(gh api "repos/$REPO/pulls/$PR" --jq '.merge_commit_sha // ""')"
+          if [ -z "$merge_sha" ]; then
+            echo "pull request #$PR has no merge commit" >&2
             exit 1
           fi
-
+          # The workflow file has to be readable on the commit being released and
+          # main has to actually point at it before dispatching.
+          for _ in $(seq 1 30); do
+            main_sha="$(gh api "repos/$REPO/branches/main" --jq .commit.sha)"
+            if [ "$main_sha" = "$merge_sha" ]; then
+              break
+            fi
+            sleep 2
+          done
+          # Later merges can already be on main; dispatch either way, the version
+          # step is what keeps two runs from publishing the same tag.
           for attempt in $(seq 1 30); do
-            if gh workflow run release.yml --repo "$REPO" --ref main -f ref_sha="$main_sha" 2>"$RUNNER_TEMP/dispatch.log"; then
-              echo "dispatched release.yml for $main_sha"
+            if gh workflow run release.yml --repo "$REPO" --ref main -f ref_sha="$merge_sha" 2>"$RUNNER_TEMP/dispatch.log"; then
+              echo "dispatched release.yml for $merge_sha"
               exit 0
             fi
-            # The workflow file only becomes dispatchable once GitHub has indexed
-            # the merge commit on main; retry until that happens.
             echo "dispatch attempt $attempt: $(cat "$RUNNER_TEMP/dispatch.log")"
             sleep 5
           done
-          echo "could not dispatch release.yml for $main_sha" >&2
+          echo "could not dispatch release.yml for $merge_sha" >&2
           exit 1

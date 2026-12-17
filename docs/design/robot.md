@@ -150,6 +150,44 @@ double-fire, selection picks the marker under the cursor rather than the nearest
 unit in the world, the stack always unwinds to first person, and the audio
 listener follows the active view.
 
+## From the part table to pixels
+
+`rg_robot_body` is geometry as data, which keeps the silhouette reviewable as
+numbers but draws nothing. `rg_robot_mesh` is the bridge, and it deliberately does
+not invent a second rendering path: it asks the asset layer for the meshes, and it
+poses them into the matrix pairs `rg_gfx_draw` already takes.
+
+- **One request per distinct shape.** Every part maps to an `rg_primitive_desc`.
+  Boxes and cylinders are authored as unit primitives and scaled by their extents
+  in the draw transform, so all of the robot's armour plates share one cube and
+  every piston shares one cylinder: a 117-part body costs a handful of assets, and
+  the asset cache answers the repeats. Capsules, spheres, cones and toruses are
+  generated at their real size instead, because scaling a capsule non-uniformly
+  turns its caps into ellipsoids — a visible defect at arm's length.
+- **Detail tiers, not a second model.** `RG_ROBOT_LOD_HIGH` gives 24 segments
+  around and 14 rings; `MEDIUM` and `LOW` cut that to 14/8 and 8/5 for the map
+  view, where a limb is a few pixels. The tabs are the same geometry, so nothing
+  pops shape when a unit changes view.
+- **A sorted draw list.** Parts are rigid children of one bone, so each item is
+  the bone's world transform times the part's offset, rotation and extent scale.
+  `rg_robot_draw_list_build` sorts them near-pass first (the first-person arms and
+  weapons), then by material, then by bone, so the renderer changes pipeline and
+  constant state a few times per frame instead of 117. The order is stable frame
+  to frame, which is what makes capture diffs meaningful.
+- **A material table with a squad colour.** Six materials: painted hull (dielectric,
+  rough), exposed actuator (metallic, tight highlight), weapon housing, emissive
+  emitter, glass, and the bright trim that carries the squad tint. The tint reaches
+  the trim and nothing else, so four robots on the map read apart at a glance.
+
+Claimed and tested headlessly: every part resolves to an asset and identical parts
+collapse onto one; bone ranges partition the parts exactly once; the low tier draws
+less than half the segments of the high tier; boxes and cylinders map to unit
+primitives while capsules and toruses keep real sizes; every part appears in the
+draw list exactly once at the position the rig gives it; the list is sorted in the
+stated order with the first-person items contiguous at the front; crouching the
+pelvis moves the head parts by exactly the crouch distance; and the matrix handed
+to the renderer reproduces each part's position and extent.
+
 ## What this thread does not own
 
 Terrain, sky and biome (planet thread), flight and suspension physics (drone and

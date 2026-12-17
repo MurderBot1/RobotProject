@@ -62,15 +62,20 @@ module never edits it and never conflicts with another branch doing the same:
 
 | Source | Target |
 | --- | --- |
-| `src/win32/**` | the `RobotGame` executable |
+| `src/win32/**` and `src/**/*.rc` | the `RobotGame` executable |
 | `src/gfx/**` except `rg_gfx_math.*` | `rgplatform` (device library) |
-| any path whose name contains `device` | `rgplatform` (device library) |
+| `src/**/device/**`, `src/**/*_device.c`, `src/audio/rg_device.c` | `rgplatform` (device library) |
 | everything else under `src/` | `rgcore` (headless, what the tests link) |
 
 Every directory under `src/` is on the include path, so there is no include list
 to extend either. `rgplatform` exists only while the tree has device sources.
 A device call in headless code fails the `rgtests` link, which is deliberate:
 CI runners have no GPU and no interactive desktop.
+
+Device code is named for its device, not for its subject: `rg_device_state.c`
+under `src/core` is headless and builds into `rgcore`, while
+`src/audio/rg_device.c` is the WASAPI endpoint and builds into `rgplatform`. If
+a module needs a device API, give the file the suffix or the directory.
 
 Run the game with `bin/Release/RobotGame.exe`. Escape closes the window.
 
@@ -90,13 +95,18 @@ non-zero when any check fails.
 
 `tests/main.c` walks a table of cases, and `premake5.lua` writes that table to
 `tests/generated/registry.c` from the test files themselves. A case is any
-function a `tests/test_*.c` file defines as `RG_TEST(name)` or
-`void test_name(void)`. Adding a test file needs no edit to any list — there are
-no lists to edit — and `tests/generated/` is a git-ignored build artefact.
+function a `tests/test_*.c` file defines as `RG_TEST(name)` or as a non-`static`
+`void test_name(void)` / `void test_name()`. Adding a test file needs no edit to
+any list — there are no lists to edit — and `tests/generated/` is a git-ignored
+build artefact. Run `premake5 gmake2` after adding a test file; `make` alone
+does not regenerate the registry.
 
-Two guards keep that from hiding a coverage loss:
+Three guards keep that from hiding a coverage loss:
 
 - `premake5 gmake2` fails when a globbed `tests/test_*.c` contributes no case;
+- `premake5 gmake2` fails when a file defines something that looks like a case
+  (a `test_`-prefixed `void` function) but in a form the registry cannot
+  register, `static` being the common one;
 - the runner refuses to report a green suite when the per-file case counts in
   its table do not add up to the number of registered cases.
 
@@ -127,25 +137,60 @@ release as newer, which is what you want while testing the updater.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on every pull request (and on pushes to `main`):
+`.github/workflows/ci.yml` runs the same gate on three events:
 
-1. **build-test** — installs the pinned premake5 and MSYS2 GCC, generates the
-   makefiles, builds Debug and Release, checks that the version string is really
-   in the executable, then runs the test runner in both configurations and
-   requires the `0 failures` summary.
-2. **auto-merge** — runs only when `build-test` succeeded on a non-draft pull
-   request and the tests reported `passed=true`. It re-checks that the PR head is
-   still the commit the tests ran on, then merges with
-   `gh pr merge <n> --squash --match-head-commit <sha>`.
+| Event | What it is for |
+| --- | --- |
+| `pull_request` | builds and tests the pull request, then queues it when green |
+| `merge_group` | the queue re-runs the gate on the queued commits merged into current `main` |
+| `push` to `main` | the commit that actually landed |
+
+1. **build-test** (`Build and test (MinGW GCC)`, the required status check on
+   `main`) — installs the pinned premake5 and MSYS2 GCC, generates the makefiles,
+   builds Debug and Release, checks that the version string is really in the
+   executable, then runs the test runner in both configurations and requires the
+   `0 failures` summary.
+2. **enqueue** — runs only when `build-test` succeeded on a non-draft pull request
+   **whose base is `main`**, and enables auto-merge
+   (`gh pr merge <n> --auto --merge`), which merges the pull request with a merge
+   commit once the required checks pass. It merges nothing itself. A stacked pull
+   request (base = another branch) is skipped on purpose; its owner retargets it
+   to `main` once the parent lands.
+3. **release** — runs when a pull request closes as merged into `main` and
+   dispatches `release.yml` for the merge commit. A merge made by the auto-merge
+   service starts no `push` workflow, which is why the release is started here.
 
 Both jobs use `GITHUB_TOKEN` with `contents: write`, `pull-requests: write` and
 `actions: write`. No personal access tokens and no repository secrets are
 involved.
 
+### Branch protection
+
+`main` is protected by a ruleset (`main landing pipeline`) that requires the
+`Build and test (MinGW GCC)` check and forbids deleting or force-pushing the
+branch. Consequences worth knowing:
+
+- `main` takes **merge commits only**. Squash and rebase merging are disabled at
+  the repository level, because a squash rewrites `main`'s tree and orphans every
+  branch based on the squashed commit — the branch has to be `rebase --onto`'d by
+  hand. A merge commit keeps every base reachable, so `git pull` is enough.
+- A pull request with a red or missing `Build and test (MinGW GCC)` cannot land.
+- `strict_required_status_checks_policy` is off, so a pull request does not have
+  to be updated before it merges.
+
+**The merge queue is not enabled, and cannot be on this repository.** GitHub
+rejects a `merge_queue` ruleset rule for a repository owned by a personal
+account (`422 Invalid rule 'merge_queue'`, verified 2026-12-17); it needs an
+organization on a plan that includes merge queues. `ci.yml` already handles the
+`merge_group` event, so enabling the queue after moving the repository into an
+organization is a repository setting, not a workflow change.
+
+See [pipeline.md](pipeline.md) for the day-to-day workflow.
+
 ## Release pipeline
 
 `.github/workflows/release.yml` runs on pushes to `main` and on
-`workflow_dispatch` (with an optional `ref_sha` input). It:
+`workflow_dispatch` (manual re-release, with an optional `ref_sha` input). It:
 
 1. computes the next version from `releases/latest` (falling back to the newest
    `v*` tag) as `PATCH + 1`, and refuses to proceed if the result would not be
@@ -157,12 +202,12 @@ involved.
    resolves to it, attaching the executable as **`RobotGame.exe`** — a stable
    asset name the updater depends on.
 
-**Why the auto-merge job dispatches the release.** A merge performed with the
-`GITHUB_TOKEN` does not start further workflow runs (only `workflow_dispatch` and
-`repository_dispatch` bypass that). A merge to `main` made by a person triggers
-the `push` path normally, but an auto-merge would otherwise ship nothing — so
-`ci.yml` calls `gh workflow run release.yml --ref main -f ref_sha=<merge commit>`
-after merging. The `push` trigger stays in place for merges done by hand.
+**One release per merge.** A merge-queue merge is performed by GitHub itself, not
+by the Actions `GITHUB_TOKEN`, so it fires the `push` event and this workflow
+runs exactly once per landing — the dispatch that used to compensate for
+`GITHUB_TOKEN` merges is gone and there is no other automatic path. The
+concurrency group (`release`, never cancelled) plus the "must be newer than
+`releases/latest`" check mean two overlapping runs cannot both publish.
 
 ## Self-update
 
@@ -193,3 +238,31 @@ Command-line flags, useful for testing the updater without a window:
 
 The check also runs on a background thread in normal windowed mode, so a slow
 network never stalls the game loop.
+
+## Rendering a frame without taking the screen
+
+Every visual check goes through the offscreen capture mode. It renders real
+frames through the full pipeline - same passes, MSAA, shadows, tonemapping -
+into a window that is created hidden (`WS_POPUP | WS_EX_NOACTIVATE |
+WS_EX_TOOLWINDOW`), is never shown, has no taskbar entry and never takes focus,
+then writes a PNG and exits.
+
+```
+bin/Release/RobotGame.exe --capture <path.png> [--size 2560x1440] [--frames N] [--scene <name>]
+```
+
+- `--capture <path.png>` writes one frame to that exact file. A path that is a
+  directory instead writes the whole showcase set as `<dir>/scene-NN-name.png`.
+- `--size WxH` defaults to 960x540 for the interactive window and to 2560x1440
+  for the showcase set; pass it explicitly for anything you intend to judge.
+- `--frames N` is how many frames the scene settles for before the shot is taken
+  (minimum 8, default 40). Raise it if a scene needs longer to finish generating.
+- `--scene <name>` picks one of the showcase scenes by name; an unknown name logs
+  and falls back to the first. Run with `--capture <dir>` to write them all.
+
+Useful with it: `--no-sound`, `--no-update`, and `--passes=<bitmask>` to isolate
+a pass (bit 0 shadows, 1 depth prepass, 2 light cull, 3 SSAO, 4 opaque, 5 sky,
+6 transparent, 7 bloom, 8 tonemap, 9 UI; 1023 is everything).
+
+Never run the interactive window to grab a screenshot: it takes the screen from
+whoever is using the machine.

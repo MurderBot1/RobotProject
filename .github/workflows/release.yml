@@ -14,9 +14,12 @@ permissions:
   contents: write
   actions: read
 
-# Never run two releases at once, or two builds could claim the same version.
+# Serialise per commit: two starts for the same merge commit (a push trigger and
+# the dispatch from ci.yml, say) cannot overlap, and the second finds the tag the
+# first published and stops. Different commits still publish one after another in
+# the same queue so two builds cannot claim the same version.
 concurrency:
-  group: release
+  group: release-${{ inputs.ref_sha || github.sha }}
   cancel-in-progress: false
 
 jobs:
@@ -30,8 +33,25 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
+      - name: Stop when this commit is already released
+        id: guard
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="$(git rev-parse HEAD)"
+          # A release publishes a v* tag on the commit it shipped, so a tag here
+          # means this commit has been released and a second run must not ship it
+          # again under the next version number.
+          if git tag --points-at "$target" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "already released: $(git tag --points-at "$target" | grep -E '^v[0-9]' | head -n 1)"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Work out the next version
         id: version
+        if: steps.guard.outputs.skip != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -81,8 +101,10 @@ jobs:
           echo "releasing ${next} (previous ${latest:-none})"
 
       - uses: ./.github/actions/setup-premake
+        if: steps.guard.outputs.skip != 'true'
 
       - uses: msys2/setup-msys2@v2
+        if: steps.guard.outputs.skip != 'true'
         with:
           # MINGW64 is deprecated upstream, so CI uses the UCRT64 toolchain. Both
           # target Windows x64 with MinGW GCC and produce a static executable.
@@ -90,8 +112,10 @@ jobs:
           update: false
 
       # mirror.msys2.org, the default in the extracted mirrorlists, does not
+        if: steps.guard.outputs.skip != 'true'
       # resolve from GitHub's runners; repo.msys2.org serves the same packages.
       - name: Install the UCRT64 toolchain
+        if: steps.guard.outputs.skip != 'true'
         shell: msys2 {0}
         run: |
           set -euo pipefail
@@ -101,20 +125,24 @@ jobs:
           gcc --version | head -n 1
 
       - name: Generate makefiles
+        if: steps.guard.outputs.skip != 'true'
         shell: msys2 {0}
         env:
           ROBOTGAME_VERSION: ${{ steps.version.outputs.version }}
         run: ./_tools/premake5.exe gmake2
 
       - name: Build Release
+        if: steps.guard.outputs.skip != 'true'
         shell: msys2 {0}
         run: make -j"$(nproc)" config=release_x64
 
       - name: Test
+        if: steps.guard.outputs.skip != 'true'
         shell: msys2 {0}
         run: timeout 300 ./bin/Release/rgtests.exe
 
       - name: Check the version is baked into the executable
+        if: steps.guard.outputs.skip != 'true'
         shell: msys2 {0}
         env:
           ROBOTGAME_VERSION: ${{ steps.version.outputs.version }}
@@ -124,6 +152,7 @@ jobs:
           echo "baked version: $ROBOTGAME_VERSION"
 
       - name: Publish the release
+        if: steps.guard.outputs.skip != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -151,6 +180,7 @@ jobs:
             --latest
 
       - name: Summarise the asset
+        if: steps.guard.outputs.skip != 'true'
         shell: bash
         env:
           TAG: ${{ steps.version.outputs.tag }}
