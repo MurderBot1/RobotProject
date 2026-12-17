@@ -4,6 +4,7 @@
 #include <windows.h>
 
 #include "diag.h"
+#include "rg_alien_render.h"
 #include "game.h"
 #include "rg_asset.h"
 #include "rg_audio.h"
@@ -120,6 +121,13 @@ struct rg_game {
 	rg_material material_rock;
 	rg_material material_crystal;
 	bool materials_ready;
+
+	/* Aliens are drawn by their own module, which only needs the device. They are
+	 * not scene entities yet: a shipped planet spawns them through the scene, and
+	 * this showcase exists to judge the geometry and the materials. */
+	rg_alien_render *aliens;
+	rg_arena alien_arena;
+	rg_vec2 alien_stage;
 
 	rg_component_type type_transform;
 	rg_component_type type_renderable;
@@ -271,6 +279,12 @@ static const rg_shot shots[] = {
 	  { 0.13f, 0.31f, 0.62f }, { 0.72f, 0.80f, 0.90f }, { 0.30f, 0.27f, 0.24f }, 1.0f, 1.8f, 0.22f,
 	  1.15f, 70.0f, -60.0f, 3.0f, false, false, false, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, 0.0f,
 	  300.0f, -9.0f },
+	/* The alien roster on real terrain: seven species in a line, each posed by
+	   the procedural animation solver and lit by the full pipeline. */
+	{ "scene-04-aliens", 26.0f, 120.0f, { 1.0f, 0.92f, 0.82f }, 3.1f,
+	  { 0.16f, 0.34f, 0.62f }, { 0.86f, 0.78f, 0.68f }, { 0.30f, 0.26f, 0.20f }, 1.4f, 2.0f,
+	  0.26f, 1.3f, 0.0f, 0.0f, 3.0f, false, false, true, { 0.0f, 5.0f, 17.0f },
+	  { 0.0f, 1.2f, 8.0f }, 0.0f, -1.0f, 0.0f },
 	/* Dusk, with the squad map inset in the corner: proves the multi-view path. */
 	{ "scene-03-dusk-map", 3.0f, 250.0f, { 1.0f, 0.45f, 0.26f }, 4.2f,
 	  { 0.09f, 0.15f, 0.36f }, { 0.60f, 0.36f, 0.44f }, { 0.16f, 0.14f, 0.14f }, 2.1f, 3.0f, 0.42f,
@@ -679,6 +693,77 @@ static void build_materials(rg_game *game)
 	game->materials_ready = true;
 }
 
+/* --- aliens --- */
+
+static float alien_ground_height(void *user, float x, float z)
+{
+	return terrain_at((const rg_game *)user, x, z);
+}
+
+static rg_vec3 alien_ground_normal(void *user, float x, float z)
+{
+	return terrain_normal_at((const rg_game *)user, x, z);
+}
+
+/* One of each species in a line along X, spaced by each creature's own size, plus
+ * a small pack behind so the line has depth. */
+static void build_aliens(rg_game *game)
+{
+	static const uint32_t order[] = { RG_ALIEN_SPECIES_TITAN, RG_ALIEN_SPECIES_STALKER,
+					  RG_ALIEN_SPECIES_SERPENT, RG_ALIEN_SPECIES_BURROWER,
+					  RG_ALIEN_SPECIES_GRAZER, RG_ALIEN_SPECIES_SWARMER,
+					  RG_ALIEN_SPECIES_WINGED };
+	float cursor = 0.0f;
+	rg_vec2 stage;
+
+	if (game->aliens) {
+		return;
+	}
+	stage = rg_v2(0.0f, 11.0f);
+	game->alien_stage = stage;
+	if (!rg_arena_create(&game->alien_arena, 256u * RG_MIB, "alien render meshes")) {
+		return;
+	}
+	game->aliens = rg_alien_render_create(game->gfx, &game->alien_arena, 16u);
+	if (!game->aliens) {
+		return;
+	}
+	/* Lay the line out first, then place it centred on the origin: a row that
+	 * starts at the origin runs away from the camera and the far species end up
+	 * behind a rise. */
+	{
+		rg_alien_genome genomes[sizeof order / sizeof order[0]];
+		float half = 0.0f;
+		float offsets[sizeof order / sizeof order[0]];
+
+		for (uint32_t i = 0; i < sizeof order / sizeof order[0]; i++) {
+			rg_alien_genome_variant(order[i], 5150u, (i * 3u) % RG_ALIEN_MORPH_VARIANTS,
+						&genomes[i]);
+			offsets[i] = genomes[i].body_radius * genomes[i].scale * 2.4f;
+			half += offsets[i] * (i == 0 ? 1.0f : 2.0f);
+		}
+		cursor = -half * 0.5f;
+		for (uint32_t i = 0; i < sizeof order / sizeof order[0]; i++) {
+			cursor += offsets[i];
+			rg_alien_render_place(game->aliens, &genomes[i],
+					      rg_v3(cursor + stage.x - 0.0f,
+						    terrain_at(game, cursor + stage.x, stage.y),
+						    stage.y),
+					      RG_PI + 0.12f * ((float)i - 3.0f));
+			cursor += offsets[i];
+		}
+	}
+	for (uint32_t i = 0; i < 4; i++) {
+		rg_alien_genome genome;
+		float x = -3.5f + 2.4f * (float)i;
+
+		rg_alien_genome_variant(RG_ALIEN_SPECIES_SWARMER, 5150u, i, &genome);
+		rg_alien_render_place(game->aliens, &genome,
+				      rg_v3(x + stage.x, terrain_at(game, x + stage.x, stage.y + 4.5f),
+					    stage.y + 4.5f), RG_PI);
+	}
+}
+
 /* --- creation --- */
 
 static void configure_terrain(rg_game *game)
@@ -983,7 +1068,13 @@ static void apply_shot(rg_game *game, const rg_shot *shot)
 	params->saturation = 1.06f;
 	params->contrast = 1.03f;
 
-	if (shot->anchored) {
+	if (!strcmp(shot->name, "scene-04-aliens")) {
+		rg_vec3 stage = rg_v3(game->alien_stage.x, 0.0f, game->alien_stage.y);
+
+		eye = rg_v3(stage.x, terrain_at(game, stage.x, stage.z + 5.5f) + 4.6f,
+			    stage.z + 5.5f);
+		look = rg_v3(stage.x, terrain_at(game, stage.x, stage.z) + 1.3f, stage.z);
+	} else if (shot->anchored) {
 		eye = rg_v3(shot->anchor_eye.x,
 			    terrain_at(game, shot->anchor_eye.x, shot->anchor_eye.z) + shot->anchor_eye.y,
 			    shot->anchor_eye.z);
@@ -1068,6 +1159,10 @@ static void demo_draw_scene(rg_game *game, uint32_t view_index)
 		}
 	}
 
+	if (view_index == 0u && game->aliens) {
+		rg_alien_render_draw(game->aliens, game->gfx, view_index);
+	}
+
 	for (i = 0; i < renderables.count; i++) {
 		const rg_renderable_component *renderable =
 			(const rg_renderable_component *)(renderables.data + renderables.stride * i);
@@ -1140,6 +1235,15 @@ static bool demo_render_frame(rg_game *game, double frame_seconds)
 
 	rg_assets_pump(game->assets);
 
+	if (game->aliens) {
+		rg_alien_ground ground;
+
+		ground.height = alien_ground_height;
+		ground.normal = alien_ground_normal;
+		ground.user = game;
+		rg_alien_render_tick(game->aliens, (float)frame_seconds, &ground);
+	}
+
 	if (!game->materials_ready) {
 		rg_assets_stats stats = rg_assets_get_stats(game->assets);
 
@@ -1147,6 +1251,7 @@ static bool demo_render_frame(rg_game *game, double frame_seconds)
 			uint32_t i;
 
 			build_materials(game);
+			build_aliens(game);
 			for (i = 0; i < game->chunk_count; i++) {
 				game->chunks[i].mesh =
 					(rg_mesh)rg_assets_mesh(game->assets, game->chunks[i].asset);
@@ -1471,5 +1576,10 @@ rg_game *rg_game_create(void *native_window, const rg_game_config *config)
 
 void rg_game_destroy(rg_game *game)
 {
+	if (game && game->aliens) {
+		rg_alien_render_destroy(game->gfx, game->aliens);
+		game->aliens = NULL;
+		rg_arena_release(&game->alien_arena);
+	}
 	rg_demo_destroy(game);
 }

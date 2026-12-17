@@ -1,0 +1,284 @@
+/* The device half of the alien system: uploads the generated geometry, skins a
+ * posed creature on the CPU and submits it to the renderer. */
+
+#include "rg_alien_render.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#define RG_ALIEN_RENDER_MAX_INSTANCES 32u
+
+typedef struct {
+	rg_alien_genome genome;
+	rg_alien_skeleton skeleton;
+	rg_alien_anim anim;
+	rg_alien_pose pose;
+	const rg_alien_mesh *source;
+	rg_alien_vertex *skinned;
+	rg_mesh mesh;
+	rg_vec3 position;
+	rg_vec3 facing;
+	float yaw;
+	bool placed;
+} rg_alien_instance;
+
+struct rg_alien_render {
+	uint32_t capacity;
+	uint32_t count;
+	rg_gfx *gfx;
+	rg_alien_instance instances[RG_ALIEN_RENDER_MAX_INSTANCES];
+	rg_mesh meshes[RG_ALIEN_SPECIES_COUNT][RG_ALIEN_MORPH_VARIANTS];
+	rg_material materials[RG_ALIEN_SPECIES_COUNT];
+	/* The generated meshes live in the caller's arena; the descriptor structs are
+	 * kept here so the pointers into that arena stay valid. */
+	rg_alien_mesh sources[RG_ALIEN_SPECIES_COUNT][RG_ALIEN_MORPH_VARIANTS];
+	bool source_ready[RG_ALIEN_SPECIES_COUNT][RG_ALIEN_MORPH_VARIANTS];
+	rg_alien_surface surfaces[RG_ALIEN_SPECIES_COUNT];
+	float time;
+};
+
+rg_alien_render *rg_alien_render_create(rg_gfx *gfx, rg_arena *arena, uint32_t capacity)
+{
+	rg_alien_render *render;
+	rg_texture white;
+	rg_texture flat_normal;
+
+	if (!gfx || !arena) {
+		return NULL;
+	}
+	if (capacity == 0u || capacity > RG_ALIEN_RENDER_MAX_INSTANCES) {
+		capacity = RG_ALIEN_RENDER_MAX_INSTANCES;
+	}
+	render = calloc(1, sizeof(*render));
+	if (!render) {
+		return NULL;
+	}
+	render->capacity = capacity;
+	render->gfx = gfx;
+	white = rg_gfx_texture_white(gfx);
+	flat_normal = rg_gfx_texture_flat_normal(gfx);
+
+	for (uint32_t species = 0; species < RG_ALIEN_SPECIES_COUNT; species++) {
+		rg_alien_genome genome;
+		rg_alien_surface surface;
+		rg_material_desc desc;
+
+		rg_alien_genome_variant(species, 5150u, 2u, &genome);
+		rg_alien_surface_from_genome(&genome, &surface);
+		render->surfaces[species] = surface;
+
+		memset(&desc, 0, sizeof(desc));
+		desc.shader = RG_SHADER_STANDARD;
+		desc.albedo = white;
+		desc.normal = flat_normal;
+		desc.orm = white;
+		desc.albedo_tint = rg_v4(surface.skin_albedo.x, surface.skin_albedo.y,
+					 surface.skin_albedo.z, 1.0f);
+		desc.uv_scale = rg_v2(1.0f, 1.0f);
+		desc.roughness = surface.roughness;
+		desc.metallic = surface.metallic;
+		desc.normal_strength = 1.0f;
+		desc.emissive = surface.glow * 0.25f;
+		desc.opacity = 1.0f;
+		desc.casts_shadow = 1u;
+		desc.receives_shadow = 1u;
+		desc.debug_name = "alien";
+		render->materials[species] = rg_gfx_material_create(gfx, &desc);
+
+		for (uint32_t variant = 0; variant < RG_ALIEN_MORPH_VARIANTS; variant++) {
+			rg_alien_mesh *mesh = &render->sources[species][variant];
+			rg_mesh_bounds bounds;
+			rg_alien_genome morph = genome;
+
+			morph.variant = variant;
+			if (!rg_alien_mesh_build(arena, &morph, 0u, mesh)) {
+				continue;
+			}
+			bounds.min = mesh->bounds_min;
+			bounds.max = mesh->bounds_max;
+			bounds.center =
+				rg_v3_scale(rg_v3_add(mesh->bounds_min, mesh->bounds_max), 0.5f);
+			bounds.radius = rg_v3_distance(mesh->bounds_min, mesh->bounds_max) * 0.5f;
+			/* rg_alien_vertex is the renderer's vertex: the same 48-byte layout,
+			 * position/normal/uv/tangent, so this is a cast and not a conversion. */
+			render->meshes[species][variant] = rg_gfx_mesh_create(
+				gfx, (const rg_vertex *)mesh->vertices, mesh->vertex_count,
+				mesh->indices, mesh->index_count, &bounds);
+			render->source_ready[species][variant] = true;
+		}
+	}
+	return render;
+}
+
+void rg_alien_render_destroy(rg_gfx *gfx, rg_alien_render *render)
+{
+	if (!render) {
+		return;
+	}
+	for (uint32_t i = 0; i < render->capacity; i++) {
+		if (render->instances[i].mesh != RG_MESH_NONE) {
+			rg_gfx_mesh_destroy(gfx, render->instances[i].mesh);
+		}
+		free(render->instances[i].skinned);
+	}
+	for (uint32_t species = 0; species < RG_ALIEN_SPECIES_COUNT; species++) {
+		for (uint32_t variant = 0; variant < RG_ALIEN_MORPH_VARIANTS; variant++) {
+			if (render->meshes[species][variant] != RG_MESH_NONE) {
+				rg_gfx_mesh_destroy(gfx, render->meshes[species][variant]);
+			}
+		}
+		if (render->materials[species] != RG_MATERIAL_NONE) {
+			rg_gfx_material_destroy(gfx, render->materials[species]);
+		}
+	}
+	free(render);
+}
+
+bool rg_alien_render_place(rg_alien_render *render, const rg_alien_genome *genome,
+			   rg_vec3 position, float yaw)
+{
+	rg_alien_instance *instance;
+	uint32_t variant;
+
+	if (!render || !genome || render->count >= render->capacity) {
+		return false;
+	}
+	if (genome->species >= RG_ALIEN_SPECIES_COUNT) {
+		return false;
+	}
+	variant = genome->variant % RG_ALIEN_MORPH_VARIANTS;
+	if (!render->source_ready[genome->species][variant]) {
+		return false;
+	}
+	instance = &render->instances[render->count];
+	memset(instance, 0, sizeof(*instance));
+	instance->genome = *genome;
+	instance->source = &render->sources[genome->species][variant];
+	rg_alien_skeleton_build(&instance->genome, &instance->skeleton);
+	rg_alien_anim_init(&instance->genome, 31u + render->count, &instance->anim);
+	instance->skinned =
+		malloc(sizeof(rg_alien_vertex) * (size_t)instance->source->vertex_count);
+	if (!instance->skinned) {
+		return false;
+	}
+	instance->mesh = rg_gfx_mesh_create_dynamic(render->gfx, instance->source->vertex_count,
+						   instance->source->index_count);
+	if (instance->mesh == RG_MESH_NONE) {
+		free(instance->skinned);
+		instance->skinned = NULL;
+		return false;
+	}
+	instance->position = position;
+	instance->yaw = yaw;
+	instance->placed = true;
+	render->count++;
+	return true;
+}
+
+uint32_t rg_alien_render_count(const rg_alien_render *render)
+{
+	return render ? render->count : 0u;
+}
+
+void rg_alien_render_tick(rg_alien_render *render, float dt, const rg_alien_ground *ground)
+{
+	rg_mat4 palette[RG_ALIEN_MAX_JOINTS];
+
+	if (!render) {
+		return;
+	}
+	render->time += dt;
+	for (uint32_t i = 0; i < render->count; i++) {
+		rg_alien_instance *instance = &render->instances[i];
+		rg_transform root;
+
+		if (!instance->placed || !instance->source) {
+			continue;
+		}
+		rg_alien_anim_tick(&instance->genome, &instance->anim, dt,
+				   instance->genome.speed * 0.45f, 0.1f);
+		root.position = instance->position;
+		root.rotation = rg_quat_axis_angle(rg_v3(0.0f, 1.0f, 0.0f), instance->yaw);
+		root.scale = rg_v3_splat(1.0f);
+		rg_alien_pose_solve(&instance->genome, &instance->skeleton, &instance->anim, ground,
+				    root, &instance->pose);
+		rg_alien_pose_palette(&instance->skeleton, &instance->pose, palette);
+		rg_alien_skin_cpu(instance->source, palette, instance->skinned);
+	}
+}
+
+void rg_alien_render_draw(rg_alien_render *render, rg_gfx *gfx, uint32_t view_index)
+{
+	if (!render) {
+		return;
+	}
+	for (uint32_t i = 0; i < render->count; i++) {
+		rg_alien_instance *instance = &render->instances[i];
+		rg_transform root;
+
+		if (!instance->placed || !instance->source || !instance->skinned) {
+			continue;
+		}
+		if (!rg_gfx_mesh_update(gfx, instance->mesh,
+					(const rg_vertex *)instance->skinned,
+					instance->source->vertex_count, instance->source->indices,
+					instance->source->index_count)) {
+			continue;
+		}
+		root.position = instance->position;
+		root.rotation = rg_quat_axis_angle(rg_v3(0.0f, 1.0f, 0.0f), instance->yaw);
+		root.scale = rg_v3_splat(1.0f);
+		rg_gfx_draw(gfx, view_index, instance->mesh,
+			    render->materials[instance->genome.species],
+			    rg_mat4_from_transform(root));
+	}
+}
+
+void rg_alien_render_bounds(const rg_alien_render *render, rg_vec3 *centre, float *radius)
+{
+	rg_vec3 low = rg_v3(0.0f, 0.0f, 0.0f);
+	rg_vec3 high = rg_v3(0.0f, 0.0f, 0.0f);
+	bool any = false;
+
+	if (centre) {
+		*centre = rg_v3(0.0f, 1.0f, 0.0f);
+	}
+	if (radius) {
+		*radius = 4.0f;
+	}
+	if (!render) {
+		return;
+	}
+	for (uint32_t i = 0; i < render->count; i++) {
+		const rg_alien_instance *instance = &render->instances[i];
+		rg_vec3 low_point;
+		rg_vec3 high_point;
+		float reach;
+
+		if (!instance->placed || !instance->source) {
+			continue;
+		}
+		reach = instance->source->bounds_max.y;
+		low_point = rg_v3(instance->position.x - reach, instance->position.y,
+				  instance->position.z - reach);
+		high_point = rg_v3(instance->position.x + reach,
+				   instance->position.y + reach * 2.0f, instance->position.z + reach);
+		if (!any) {
+			low = low_point;
+			high = high_point;
+			any = true;
+		} else {
+			low = rg_v3_min(low, low_point);
+			high = rg_v3_max(high, high_point);
+		}
+	}
+	if (!any) {
+		return;
+	}
+	if (centre) {
+		*centre = rg_v3_scale(rg_v3_add(low, high), 0.5f);
+	}
+	if (radius) {
+		*radius = rg_v3_distance(low, high) * 0.5f;
+	}
+}
