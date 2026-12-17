@@ -233,8 +233,25 @@ void test_drone_mesh_is_deterministic_and_reports_a_short_buffer(void)
 		mesh_drone(&still, RG_DRONE_MODULE_SCANNER | RG_DRONE_MODULE_TURRET, 0.0f);
 		RG_CHECK(build(&still, &built));
 		rg_drone_geometry_build(&still, &geometry);
-		RG_CHECK(rg_v3_length(rg_v3_sub(built.bounds.min, geometry.bounds.min)) < 0.02f);
-		RG_CHECK(rg_v3_length(rg_v3_sub(built.bounds.max, geometry.bounds.max)) < 0.02f);
+		/* The geometry's own box encloses each rotor as a swept disc, so the triangles
+		   sit inside it rather than filling it: containment is the invariant, and a
+		   triangle outside that box would mean the transform pipeline moved something
+		   the part list does not account for. */
+		for (int axis = 0; axis < 3; ++axis) {
+			float lo = axis == 0 ? built.bounds.min.x
+					     : (axis == 1 ? built.bounds.min.y : built.bounds.min.z);
+			float hi = axis == 0 ? built.bounds.max.x
+					     : (axis == 1 ? built.bounds.max.y : built.bounds.max.z);
+			float g_lo = axis == 0 ? geometry.bounds.min.x
+					       : (axis == 1 ? geometry.bounds.min.y
+							    : geometry.bounds.min.z);
+			float g_hi = axis == 0 ? geometry.bounds.max.x
+					       : (axis == 1 ? geometry.bounds.max.y
+							    : geometry.bounds.max.z);
+
+			RG_CHECK(lo > g_lo - 0.02f);
+			RG_CHECK(hi < g_hi + 0.02f);
+		}
 	}
 
 	/* A buffer too small for the airframe is refused, not silently truncated. */
