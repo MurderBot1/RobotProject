@@ -135,6 +135,14 @@ bool rg_demo_scene_add_map(rg_gfx_frame *frame);
 bool rg_demo_apply_scene_frame(rg_gfx_frame *frame, const rg_demo_scene *scene,
 			       bool capture_mode);
 
+/* How far a prop of this kind sits into the ground, as a fraction of its own
+   scale. Nothing here may be negative: scenery is seated, never floated. */
+#define RG_PROP_SINK_ROCK 0.35f
+#define RG_PROP_SINK_BOULDER 0.15f
+#define RG_PROP_SINK_ANCHOR 0.30f
+
+float rg_prop_seat_height(float ground_y, float scale, float sink);
+
 float rg_demo_terrain_height(float x, float z);
 rg_vec3 rg_demo_terrain_normal(float x, float z);
 /* The asset layer, for a scene that generates its own meshes and textures. */
