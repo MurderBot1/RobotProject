@@ -69,6 +69,7 @@ typedef struct {
 	rg_vec4 albedo_tint;
 	rg_vec4 material;
 	rg_vec4 material2;
+	rg_vec4 material3;
 } rg_draw_constants;
 
 /* b2: per pass. Mirrors RGPass in shaders.h. */
