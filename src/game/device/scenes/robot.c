@@ -426,41 +426,32 @@ static void robot_fp_draw(rg_gfx *gfx, const rg_gfx_frame_params *params)
 	camera.position = rg_v3(0.0f, g_scene.ground_y + 1.72f, 0.10f);
 	camera.rotation = rg_quat_axis_angle(rg_v3(0.0f, 1.0f, 0.0f), 0.0f);
 	camera.scale = rg_v3(1.0f, 1.0f, 1.0f);
-	/* The presentation rig lays the hands out around the eye, which leaves the arm
-	 * mass behind the lens; pull the whole arm set forward and down into the lower
-	 * third of the frame, where a first-person player expects to see it. */
+	/* The presentation rig lays the hands out around the eye, so the arm set needs
+	 * a presentation offset to become a first-person view at all. Measured, not
+	 * guessed: at this offset the arm bones sit 0.5 to 1.2 m ahead of the lens and
+	 * project to the lower third of a 75 degree frame, and the barrels point away
+	 * from the eye. Moving the set 0.4 m further out leaves the arms floating in
+	 * the middle of the frame with a hand's width of empty sky beneath them.
+	 *
+	 * The pitch is small on purpose: the pose already aims the hands, so any real
+	 * pitch here tips the muzzles into the ground rather than lowering the arms. */
 	{
 		rg_transform presentation;
 
 		memset(&presentation, 0, sizeof presentation);
-		presentation.position = rg_v3(0.0f, -0.12f, 0.42f);
-		presentation.rotation = rg_quat_identity();
+		presentation.position = rg_v3(0.04f, -0.66f, 0.56f);
+		/* The presentation rig is authored with the body's forward, -Z, so a
+		 * camera that looks along +Z sees the inside of the arms without this
+		 * half turn. */
+		presentation.rotation = rg_quat_mul(
+			rg_quat_axis_angle(rg_v3(0.0f, 1.0f, 0.0f), RG_PI),
+			rg_quat_axis_angle(rg_v3(1.0f, 0.0f, 0.0f), -0.10f));
 		presentation.scale = rg_v3(1.0f, 1.0f, 1.0f);
 		for (i = 0; i < RG_BONE_COUNT; ++i) {
 			world[i] = rg_transform_mul(rg_transform_mul(camera, presentation), world[i]);
 		}
 	}
 	rg_robot_draw_list_build(&g_scene.body, &g_scene.layout, world, &g_scene.list);
-
-	{
-		uint32_t fp_count = 0;
-		uint32_t k;
-
-		for (k = 0; k < g_scene.list.count; ++k) {
-			if ((g_scene.list.items[k].flags & RG_PART_FLAG_FIRST_PERSON) != 0) {
-				fp_count++;
-				if (fp_count == 1) {
-					rg_diag_log("fp: first item bone %u at %f %f %f",
-						    (unsigned)g_scene.list.items[k].bone,
-						    (double)g_scene.list.items[k].xform.position.x,
-						    (double)g_scene.list.items[k].xform.position.y,
-						    (double)g_scene.list.items[k].xform.position.z);
-				}
-			}
-		}
-		rg_diag_log("fp: %u of %u parts flagged first person", (unsigned)fp_count,
-			    (unsigned)g_scene.list.count);
-	}
 
 	for (i = 0; i < g_scene.list.count; ++i) {
 		const rg_robot_draw_item *item = &g_scene.list.items[i];
