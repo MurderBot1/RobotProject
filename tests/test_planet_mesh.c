@@ -786,6 +786,7 @@ RG_TEST(test_planet_mesh_vegetation)
 	rg_planet_node_mesh mesh;
 	rg_planet_node_mesh again;
 	rg_planet_node_id id;
+	rg_planet_node_id best;
 	uint32_t level;
 
 	uint32_t fungal_total = 0;
@@ -794,12 +795,48 @@ RG_TEST(test_planet_mesh_vegetation)
 	make_planet(&volcanic, 606u, RG_PLANET_ARCH_VOLCANIC);
 	make_planet(&crystalline, 606u, RG_PLANET_ARCH_CRYSTAL);
 
+	/* Where the lush ground is, is the terrain's business, not the test's: a planet
+	   can be bare at the anchor and thick with growth two kilometres east, and it
+	   was exactly that which the landform rework changed. Find a chunk that does
+	   grow something, then hold it to every per-instance rule. */
+	best.x = 1;
+	best.z = 1;
+	best.level = 0u;
+	{
+		rg_vec3 landing;
+		int32_t base_x;
+		int32_t base_z;
+		int32_t window;
+
+		RG_CHECK(rg_planet_find_landing(&fungal, 5u, &landing));
+		base_x = (int32_t)floorf(landing.x / RG_PLANET_BASE_CHUNK_SIZE);
+		base_z = (int32_t)floorf(landing.z / RG_PLANET_BASE_CHUNK_SIZE);
+
+		for (window = 0; window < 25; window++) {
+			rg_planet_node_id probe_id;
+			rg_planet_node_mesh probe_mesh;
+
+			probe_id.x = base_x + (window % 5) - 2;
+			probe_id.z = base_z + (window / 5) - 2;
+			probe_id.level = 0u;
+
+			RG_CHECK(pool_alloc(&pool, 0u));
+			RG_CHECK(pool_build(&fungal, probe_id, &pool, &probe_mesh, 0u));
+			if (probe_mesh.instance_count > 0u) {
+				best = probe_id;
+				pool_free(&pool);
+				break;
+			}
+			pool_free(&pool);
+		}
+	}
+
 	for (level = 0; level <= 2u; level++) {
 		float size = RG_PLANET_BASE_CHUNK_SIZE * (float)(1u << level);
 		uint32_t k;
 
-		id.x = 1;
-		id.z = 1;
+		id.x = best.x;
+		id.z = best.z;
 		id.level = level;
 
 		RG_CHECK(pool_alloc(&pool, level));
