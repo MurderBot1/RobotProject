@@ -79,6 +79,11 @@ if #all_sources == 0 then
 end
 
 local function is_device_source(p)
+	-- Game code that drives the renderer lives under src/game/device and is a
+	-- device source by rule; everything else under src/game stays headless.
+	if p:match("^src/game/device/") then
+		return true
+	end
 	if p:match("^src/gfx/") then
 		return p:match("^src/gfx/rg_gfx_math%.") == nil
 	end
