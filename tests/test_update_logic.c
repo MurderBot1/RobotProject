@@ -41,3 +41,24 @@ RG_TEST(test_update_selects_the_published_asset)
 	RG_CHECK_INT(rg_update_select_asset(NULL, 0), -1);
 	RG_CHECK_INT(rg_update_select_asset(with_exact, 0), -1);
 }
+
+RG_TEST(test_update_payload_version_check)
+{
+	/* Stand-in for a downloaded executable: the version string sits inside a
+	   run of other bytes, as it does inside the real resource section. */
+	static const char payload[] = "MZ-header ... RobotGame 0.1.1 ... trailer";
+	size_t payload_length = strlen(payload);
+
+	RG_CHECK(rg_update_payload_matches_version(payload, payload_length, "0.1.1"));
+	RG_CHECK(!rg_update_payload_matches_version(payload, payload_length, "0.1.2"));
+	RG_CHECK(!rg_update_payload_matches_version(payload, payload_length, "9.9.9"));
+
+	/* The search stays inside the bytes actually downloaded. */
+	RG_CHECK(!rg_update_payload_matches_version("0.1.1", 4, "0.1.1"));
+	RG_CHECK(rg_update_payload_matches_version("0.1.1", 5, "0.1.1"));
+	RG_CHECK(!rg_update_payload_matches_version(payload, payload_length, ""));
+	RG_CHECK(!rg_update_payload_matches_version(payload, 0, "0.1.1"));
+
+	RG_CHECK(!rg_update_payload_matches_version(NULL, payload_length, "0.1.1"));
+	RG_CHECK(!rg_update_payload_matches_version(payload, payload_length, NULL));
+}

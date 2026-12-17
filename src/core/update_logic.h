@@ -23,4 +23,9 @@ rg_update_decision rg_update_decide(const char *current_version, const char *lat
    Returns the index, or -1 when there is no usable asset. */
 int rg_update_select_asset(const char *const *names, size_t count);
 
+/* True when the downloaded bytes contain version somewhere. The updater uses it
+   to refuse a binary that does not report the version its release claims, which
+   catches a truncated download or a mislabelled asset before it is swapped in. */
+bool rg_update_payload_matches_version(const char *payload, size_t length, const char *version);
+
 #endif

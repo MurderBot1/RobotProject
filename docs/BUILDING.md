@@ -140,8 +140,10 @@ On launch, `RobotGame.exe` asks
 no external runtime), compares the tag with its baked version, and when the
 release is newer, downloads the `RobotGame.exe` asset and replaces itself:
 
-1. the download lands next to the executable as `RobotGame.exe.new-download` and
-   is checked for a `MZ` header;
+1. the download lands next to the executable as `RobotGame.exe.new-download`, is
+   checked for a `MZ` header, and is rejected unless the bytes contain the
+   version the release advertises (a truncated or mislabelled asset never
+   replaces a working install);
 2. the running binary is renamed to `RobotGame.exe.old<pid>` — Windows permits
    renaming a running image even though it cannot delete one;
 3. the download is moved into the original name, and the new binary is launched

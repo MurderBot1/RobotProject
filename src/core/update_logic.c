@@ -53,6 +53,28 @@ rg_update_decision rg_update_decide(const char *current_version, const char *lat
 	return rg_version_compare(latest, current) > 0 ? RG_UPDATE_AVAILABLE : RG_UPDATE_UP_TO_DATE;
 }
 
+bool rg_update_payload_matches_version(const char *payload, size_t length, const char *version)
+{
+	size_t version_length;
+
+	if (!payload || !version) {
+		return false;
+	}
+
+	version_length = strlen(version);
+	if (version_length == 0 || version_length > length) {
+		return false;
+	}
+
+	for (size_t i = 0; i + version_length <= length; i++) {
+		if (memcmp(payload + i, version, version_length) == 0) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
 int rg_update_select_asset(const char *const *names, size_t count)
 {
 	int fallback = -1;

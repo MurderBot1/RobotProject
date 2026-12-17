@@ -16,6 +16,7 @@ void test_timestep_ignores_bad_deltas(void);
 void test_update_decides_from_tag(void);
 void test_update_reports_indeterminate(void);
 void test_update_selects_the_published_asset(void);
+void test_update_payload_version_check(void);
 
 void test_json_reads_flat_strings(void);
 void test_json_reads_asset_url(void);
