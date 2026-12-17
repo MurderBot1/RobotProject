@@ -208,11 +208,15 @@ it also pushes harder horizontally. In a 12 m/s wind the same airframe makes
 5.4 m/s of ground speed into the wind and 29.3 m/s with it, which is the property
 that makes wind feel like weather rather than a constant offset.
 
-## 8. Open questions for Trent
+## 8. Decisions taken with the Captain
 
-- Should the player be able to fly a drone while the robot walks (two simultaneous
-  viewports), or is it always a full view switch?
-- Does the turret fire the same ammunition as the robot's hand weapons, and is
-  ammunition pooled or per drone?
-- Should a drone be lost when it runs out of power, or is power not modelled in
-  this game?
+- **Full view switch, no simultaneous game viewports.** The player flies one feed at
+  a time and switching is a view switch; the map view is where everything is seen at
+  once. No split-screen and no picture-in-picture game views.
+- **Ammunition is per drone**, in its own magazine, drawn from the same ammunition
+  family as the robot's hand weapons so tracers, audio and impacts are shared. It is
+  resupplied by the robot or a rover. There is no global pool: a drone must not eat
+  the player's rifle rounds.
+- **Power is not modelled.** `rg_drone_state.charge` exists, never drains, and
+  `rg_drone_charge_drain` is the single hook where drainage and a return-to-base
+  policy would live if the game ever wants them. Nothing else reads it.

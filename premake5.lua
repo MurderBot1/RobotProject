@@ -60,6 +60,8 @@ local include_paths = {
 	"src/view",
 	"src/phys",
 	"src/planet",
+	"src/game",
+	"src/game/robot",
 	"src/win32",
 	"build/generated",
 }
@@ -102,8 +104,19 @@ workspace "RobotGame"
 
 project "rgcore"
 	kind "StaticLib"
-	files { "src/core/**.c", "src/core/**.h", "src/scene/rg_scene.c", "src/scene/rg_scene.h", "src/input/rg_input.c", "src/input/rg_input.h", "src/view/rg_view.c", "src/view/rg_view.h", "src/gfx/rg_gfx_math.c", "src/gfx/rg_gfx_math.h", "src/planet/**.c", "src/planet/**.h", "src/phys/rg_phys.c", "src/phys/rg_phys_character.c", "src/phys/rg_phys.h" }
+	files { "src/core/**.c", "src/core/**.h", "src/scene/rg_scene.c", "src/scene/rg_scene.h", "src/input/rg_input.c", "src/input/rg_input.h", "src/view/**.c", "src/view/**.h", "src/gfx/rg_gfx_math.c", "src/gfx/rg_gfx_math.h", "src/planet/**.c", "src/planet/**.h", "src/phys/rg_phys.c", "src/phys/rg_phys_character.c", "src/phys/rg_phys.h", "src/audio/rg_synth.c", "src/audio/rg_mixer.c", "src/audio/rg_audio.h", "src/game/robot/**.c", "src/game/robot/**.h" }
 	includedirs(include_paths)
+	warnings "Extra"
+	buildoptions { "-Wshadow" }
+	targetdir "bin/%{cfg.buildcfg}"
+	objdir "build/obj/%{prj.name}/%{cfg.buildcfg}"
+
+project "rgplatform"
+	kind "StaticLib"
+	files { "src/audio/rg_device.c" }
+	includedirs(include_paths)
+	defines { "INITGUID" }
+	links { "rgcore", "ole32", "uuid" }
 	warnings "Extra"
 	buildoptions { "-Wshadow" }
 	targetdir "bin/%{cfg.buildcfg}"
@@ -113,7 +126,7 @@ project "RobotGame"
 	kind "WindowedApp"
 	files { "src/win32/**.c", "src/win32/**.h", "src/win32/**.rc" }
 	includedirs(include_paths)
-	links { "rgcore", "user32", "gdi32", "shell32", "winhttp", "m" }
+	links { "rgplatform", "rgcore", "user32", "gdi32", "shell32", "winhttp", "ole32", "uuid", "m" }
 	warnings "Extra"
 	buildoptions { "-Wshadow" }
 	linkoptions { "-municode" }

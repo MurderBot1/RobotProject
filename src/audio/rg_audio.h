@@ -42,7 +42,9 @@ typedef struct {
 
 typedef struct {
 	float position[3];
-	/* Right and forward, unit length. Panning and doppler come from these. */
+	/* Right and forward, unit length. Panning reads `right`, doppler reads the
+	   relative velocity; `forward` is the listener's facing, for callers (view,
+	   HUD, future occlusion) that need it and for nothing this mixer does. */
 	float right[3];
 	float forward[3];
 	float velocity[3];
@@ -93,6 +95,10 @@ void rg_mixer_destroy(rg_mixer *mixer);
 void rg_mixer_set_bus_gain(rg_mixer *mixer, rg_audio_bus bus, float gain);
 float rg_mixer_bus_gain(const rg_mixer *mixer, rg_audio_bus bus);
 void rg_mixer_set_master_gain(rg_mixer *mixer, float gain);
+/* Retunes the mixer, e.g. when the device turns out to run at another rate.
+   Voices already queued are rebuilt at the new rate on the next block, so call
+   it before the first block rather than mid-stream. */
+void rg_mixer_set_sample_rate(rg_mixer *mixer, uint32_t sample_rate);
 
 /* Positional voices attenuate with distance and pan against the listener. */
 rg_voice rg_mixer_play(rg_mixer *mixer, const rg_synth_patch *patch, rg_audio_bus bus,
@@ -100,6 +106,7 @@ rg_voice rg_mixer_play(rg_mixer *mixer, const rg_synth_patch *patch, rg_audio_bu
 void rg_mixer_stop(rg_mixer *mixer, rg_voice voice);
 /* Moves a live voice; velocity in world units per second drives its doppler. */
 void rg_mixer_move_voice(rg_mixer *mixer, rg_voice voice, rg_vec3 position, rg_vec3 velocity);
+/* Stops one bus, or every voice when handed RG_BUS_MASTER. */
 void rg_mixer_stop_all(rg_mixer *mixer, rg_audio_bus bus);
 bool rg_mixer_voice_active(const rg_mixer *mixer, rg_voice voice);
 void rg_mixer_set_listener(rg_mixer *mixer, const rg_audio_listener *listener);
@@ -120,7 +127,12 @@ float rg_audio_distance_gain(float distance, float reference_distance, float max
 /* Pitch multiplier from radial velocity (positive receding). */
 float rg_audio_doppler(float relative_radial_velocity, float speed_of_sound);
 
-/* --- device --- */
+/* --- device ---
+ *
+ * rg_audio_create makes the mixer at the configured rate. rg_audio_start may
+ * retune that same mixer to the endpoint's rate before the first block, so a
+ * pointer from rg_audio_mixer() taken before start stays valid and a voice
+ * played before start keeps playing. */
 bool rg_audio_create(rg_audio **out_audio, const rg_audio_config *config);
 void rg_audio_destroy(rg_audio *audio);
 bool rg_audio_start(rg_audio *audio);

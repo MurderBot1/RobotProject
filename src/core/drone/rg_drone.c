@@ -240,6 +240,17 @@ float rg_drone_heading_of(rg_quat orientation)
 	return atan2f(-forward.x, -forward.z);
 }
 
+void rg_drone_charge_drain(rg_drone *drone, float amount)
+{
+	if (!drone || !(amount > 0.0f)) {
+		return;
+	}
+	drone->state.charge -= amount;
+	if (drone->state.charge < 0.0f) {
+		drone->state.charge = 0.0f;
+	}
+}
+
 void rg_drone_set_wind(rg_drone *drone, rg_vec3 wind)
 {
 	drone->state.wind = wind;
@@ -317,6 +328,7 @@ void rg_drone_init(rg_drone *drone, const rg_drone_config *config, rg_vec3 posit
 	drone->state.altitude_integral = 0.0f;
 	drone->state.heading = heading;
 	drone->state.heading_target = heading;
+	drone->state.charge = 1.0f;
 	for (i = 0; i < RG_DRONE_ROTOR_COUNT; ++i) {
 		drone->state.rotor[i] = 0.0f;
 		drone->state.rotor_angle[i] = 0.0f;
