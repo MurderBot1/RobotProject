@@ -699,8 +699,21 @@ static void emit_head(mesh_builder *builder, const rg_alien_genome *genome,
 				rg_v3_add(rg_v3_scale(brow->side, side * across * brow->rx * 0.96f),
 					  rg_v3_scale(brow->up, height * brow->ry * 0.96f)));
 
-			emit_sphere(builder, centre, eye_radius, skin_one(skeleton->head_joint),
-				    0.80f);
+			{
+				/* Set the eye into a socket: a raised rim on the brow and the
+				 * globe recessed inside it. A bare sphere on the skull reads as
+				 * a bead glued on, however well the surface is shaded. */
+				rg_vec3 outward = rg_v3_normalize(rg_v3_sub(centre, brow->centre));
+				rg_vec3 rim = rg_v3_sub(centre, rg_v3_scale(outward,
+									   eye_radius * 0.30f));
+				rg_vec3 globe = rg_v3_sub(centre, rg_v3_scale(outward,
+									      eye_radius * 0.55f));
+
+				emit_sphere(builder, rim, eye_radius * 1.30f,
+					    skin_one(skeleton->head_joint), 0.55f);
+				emit_sphere(builder, globe, eye_radius * 0.92f,
+					    skin_one(skeleton->head_joint), 0.85f);
+			}
 		}
 	}
 }
