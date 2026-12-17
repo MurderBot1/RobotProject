@@ -79,7 +79,7 @@ jobs:
           set -euo pipefail
           sed -i 's|https://mirror.msys2.org|https://repo.msys2.org|g' /etc/pacman.d/mirrorlist.*
           pacman -Sy --noconfirm
-          pacman -S --noconfirm --needed             mingw-w64-ucrt-x86-64-gcc mingw-w64-ucrt-x86-64-binutils make
+          pacman -S --noconfirm --needed             mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-binutils make
           gcc --version | head -n 1
 
       - name: Generate makefiles

@@ -28,20 +28,6 @@ jobs:
 
       - uses: ./.github/actions/setup-premake
 
-      - name: Probe the runner toolchain
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          Write-Host "--- preinstalled msys2 ---"
-          if (Test-Path C:\msys64) { Get-ChildItem C:\msys64 -Name } else { Write-Host "no C:\msys64" }
-          foreach ($p in @("C:\msys64\ucrt64\bin\gcc.exe", "C:\msys64\mingw64\bin\gcc.exe", "C:\msys64\usr\bin\make.exe")) {
-            if (Test-Path $p) { Write-Host "$p : $(& $p --version | Select-Object -First 1)" } else { Write-Host "$p : missing" }
-          }
-          Write-Host "--- mirrors ---"
-          foreach ($u in @("https://mirror.msys2.org/msys/x86_64/msys.db", "https://repo.msys2.org/msys/x86_64/msys.db")) {
-            try { $r = Invoke-WebRequest -Uri $u -Method Head -TimeoutSec 20 -UseBasicParsing; Write-Host "$u -> $($r.StatusCode)" } catch { Write-Host "$u -> FAILED: $($_.Exception.Message)" }
-          }
-
       - uses: msys2/setup-msys2@v2
         with:
           # MINGW64 is deprecated upstream, so CI uses the UCRT64 toolchain. Both
@@ -57,7 +43,7 @@ jobs:
           set -euo pipefail
           sed -i 's|https://mirror.msys2.org|https://repo.msys2.org|g' /etc/pacman.d/mirrorlist.*
           pacman -Sy --noconfirm
-          pacman -S --noconfirm --needed             mingw-w64-ucrt-x86-64-gcc mingw-w64-ucrt-x86-64-binutils make
+          pacman -S --noconfirm --needed             mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-binutils make
           gcc --version | head -n 1
 
       - name: Generate makefiles

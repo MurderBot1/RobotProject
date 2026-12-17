@@ -9,14 +9,16 @@ so the release artifact is a single standalone `.exe`.
 
 | Tool | Version | Notes |
 | --- | --- | --- |
-| MSYS2 (MinGW-w64 GCC) | GCC 16.2 or newer | `C:\msys64\mingw64\bin\gcc.exe` |
+| MSYS2 (MinGW-w64 GCC) | GCC 16.2 or newer | `C:\msys64\ucrt64\bin\gcc.exe` (CI) or `C:\msys64\mingw64\bin\gcc.exe` (this machine) |
 | GNU make | 4.x | `C:\msys64\usr\bin\make.exe` |
 | premake5 | 5.0.0-beta8 (pinned) | `C:\build-tools\premake5.exe`, or see below |
 
-Install the toolchain packages from an MSYS2 shell:
+Install the toolchain packages from an MSYS2 shell. This is the UCRT64
+environment CI uses; `mingw-w64-x86_64-gcc` from the MINGW64 environment
+behaves the same and is what this machine has installed:
 
 ```bash
-pacman -S --needed mingw-w64-x86-64-gcc mingw-w64-x86-64-binutils make
+pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-binutils make
 ```
 
 premake5 is downloaded from the premake-core GitHub releases and is pinned by
