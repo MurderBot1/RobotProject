@@ -60,14 +60,14 @@ into an organization is what closes that gap.
 One release per merge to `main`, never two and never zero, and it is started in
 exactly one place:
 
-- a merge performed by the auto-merge service fires **no** `push` workflow
-  (measured here on 2026-12-17: merges `b9523ec` and `bbb6220` started no run at
-  all), so `ci.yml` starts the release itself when the pull request closes as
-  merged, for the merge commit it produced;
-- `release.yml` is therefore driven by `workflow_dispatch`, with the `push`
-  trigger kept as a harmless second entry point: its first step stops when the
-  commit already carries a `vX.Y.Z` tag, and its concurrency group is per commit,
-  so two starts for one merge can never publish twice;
+- a merge performed by the auto-merge service fires **no** `push` workflow and a
+  closed pull request starts no run either (both measured here on 2026-12-17:
+  merges `b9523ec` and `bbb6220` started no run at all), so the job that enabled
+  auto-merge waits for the merge and starts `release.yml` for the merge commit
+  it produced — one start per merged pull request;
+- `release.yml` keeps a `push` trigger and a `workflow_dispatch` trigger, but its
+  first step stops when the commit is not on `main` or already carries its
+  `vX.Y.Z` tag, so a second start for one merge can never publish twice;
 - the release build recomputes the next version from `releases/latest` and
   refuses to publish a tag that is not newer.
 
