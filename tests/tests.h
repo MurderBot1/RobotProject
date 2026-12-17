@@ -58,6 +58,8 @@ void test_planet_mesh_capacity_is_exact(void);
 void test_planet_mesh_vertices_sit_on_the_surface(void);
 void test_planet_mesh_draws_the_mesh_height(void);
 void test_planet_mesh_skirts_seal_a_level_step(void);
+void test_planet_mesh_skirts_face_outward(void);
+void test_planet_mesh_sky_ao_is_continuous(void);
 void test_planet_mesh_water_sheet(void);
 void test_planet_mesh_vegetation(void);
 void test_planet_mesh_triangles_are_sound(void);

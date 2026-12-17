@@ -60,7 +60,13 @@
  * and rg_planet_build_chunk rejects buffers smaller than that in any of the five
  * dimensions, before it writes a byte. Counts may be lower than the capacity
  * (a dry chunk has no water, a barren chunk no growth) but the buffers never have
- * to grow, so the streaming layer sizes its pool once. */
+ * to grow, so the streaming layer sizes its pool once.
+ *
+ * Refusals. rg_planet_build_chunk returns false for a null argument, for a level
+ * above RG_PLANET_MAX_LOD, for any of the five buffers below the reported
+ * capacity, and for a chunk that reaches past radius * RG_PLANET_CURVATURE_LIMIT
+ * where the spherical-cap formula stops being valid. The streaming manager's node
+ * selection must keep its tree inside that cap, or its builds will fail. */
 
 #define CHUNK_EDGE ((uint32_t)RG_PLANET_CHUNK_QUADS + 1u)
 #define CHUNK_TERRAIN_VERTICES (CHUNK_EDGE * CHUNK_EDGE)
@@ -150,12 +156,12 @@ static void pack_biome_weights(const float *weights, uint8_t *out)
 	}
 }
 
-static void write_terrain_vertex(rg_planet_vertex *vertex, const rg_planet_sample *sample, float x,
-				 float z)
+/* uv is the world position in metres, so detail textures tile continuously across
+   every chunk and level. +v is +z, which fixes the tangent as +u projected into
+   the surface and the handedness w so that w * cross(normal, tangent) is the +z
+   bitangent. */
+static void write_frame(rg_planet_vertex *vertex, rg_vec3 normal, float x, float y, float z)
 {
-	/* uv is the world position in metres, so detail textures tile continuously
-	   across every chunk and level. +v is +z. */
-	rg_vec3 normal = sample->normal;
 	rg_vec3 tangent = rg_v3(1.0f - normal.x * normal.x, -normal.x * normal.y, -normal.x * normal.z);
 	float handedness;
 
@@ -163,20 +169,29 @@ static void write_terrain_vertex(rg_planet_vertex *vertex, const rg_planet_sampl
 	handedness = rg_v3_dot(rg_v3_cross(normal, tangent), rg_v3(0.0f, 0.0f, 1.0f)) < 0.0f ? -1.0f
 											     : 1.0f;
 
-	vertex->position = rg_v3(x, sample->height, z);
+	vertex->position = rg_v3(x, y, z);
 	vertex->normal = normal;
 	vertex->uv = rg_v2(x, z);
 	vertex->tangent = rg_v4(tangent.x, tangent.y, tangent.z, handedness);
 }
 
-static void write_water_vertex(rg_planet_vertex *vertex, float x, float z, float height)
+static void write_terrain_vertex(rg_planet_vertex *vertex, const rg_planet_sample *sample, float x,
+				 float z)
 {
-	vertex->position = rg_v3(x, height, z);
-	vertex->normal = rg_v3(0.0f, 1.0f, 0.0f);
-	vertex->uv = rg_v2(x, z);
-	/* Same uv basis as the ground (+u east, +v south), so the tangent is +x with
-	   the matching handedness. */
-	vertex->tangent = rg_v4(1.0f, 0.0f, 0.0f, -1.0f);
+	write_frame(vertex, sample->normal, x, sample->height, z);
+}
+
+/* The water sheet is a spherical cap, not a plane: its normal is the sphere normal
+   at that point, tilted exactly the way the terrain's curvature term tilts the
+   ground normal, so water and shore are lit consistently out to the cap limit. */
+static void write_water_vertex(rg_planet_vertex *vertex, const rg_planet_def *def, float x,
+			       float z, float height)
+{
+	float radius = def->radius;
+	float root = sqrtf(rg_max_f(radius * radius - x * x - z * z, 1.0f));
+	rg_vec3 normal = rg_v3_normalize(rg_v3(-x / root, 1.0f, -z / root));
+
+	write_frame(vertex, normal, x, height, z);
 }
 
 static void write_surface_vertex(rg_planet_surface_vertex *vertex, const rg_planet_sample *sample,
@@ -189,29 +204,38 @@ static void write_surface_vertex(rg_planet_surface_vertex *vertex, const rg_plan
 	vertex->sky_ao = sky_ao;
 }
 
-/* Sky occlusion from the heights already sampled: how far the ground here sits
-   below the ground two cells and five cells around it. A hollow gathers less sky
-   than a crest, which is all the terrain shader needs to stop a canyon floor
-   looking sunlight-flat. No extra samples. */
-static uint8_t sky_ao_of(const rg_planet_vertex *vertices, uint32_t i, uint32_t j, float cell)
+/* Height at a grid tap, which may be outside this chunk. Outside the grid the
+   height comes from the surface function rather than from clamping to the border:
+   otherwise the same world vertex would bake a different occlusion depending on
+   which chunk built it, and every chunk edge would be a shading seam. */
+static float tap_height(const rg_planet_def *def, const rg_planet_vertex *vertices, int32_t i,
+			int32_t j, float origin_x, float origin_z, float cell)
 {
-	uint32_t i_near_lo = i > 2u ? i - 2u : 0u;
-	uint32_t i_near_hi = i + 2u < CHUNK_EDGE ? i + 2u : CHUNK_EDGE - 1u;
-	uint32_t j_near_lo = j > 2u ? j - 2u : 0u;
-	uint32_t j_near_hi = j + 2u < CHUNK_EDGE ? j + 2u : CHUNK_EDGE - 1u;
-	uint32_t i_far_lo = i > 5u ? i - 5u : 0u;
-	uint32_t i_far_hi = i + 5u < CHUNK_EDGE ? i + 5u : CHUNK_EDGE - 1u;
-	uint32_t j_far_lo = j > 5u ? j - 5u : 0u;
-	uint32_t j_far_hi = j + 5u < CHUNK_EDGE ? j + 5u : CHUNK_EDGE - 1u;
-	float height = vertices[j * CHUNK_EDGE + i].position.y;
-	float near_average = 0.25f * (vertices[j_near_lo * CHUNK_EDGE + i].position.y +
-				      vertices[j_near_hi * CHUNK_EDGE + i].position.y +
-				      vertices[j * CHUNK_EDGE + i_near_lo].position.y +
-				      vertices[j * CHUNK_EDGE + i_near_hi].position.y);
-	float far_average = 0.25f * (vertices[j_far_lo * CHUNK_EDGE + i].position.y +
-				     vertices[j_far_hi * CHUNK_EDGE + i].position.y +
-				     vertices[j * CHUNK_EDGE + i_far_lo].position.y +
-				     vertices[j * CHUNK_EDGE + i_far_hi].position.y);
+	if (i >= 0 && i < (int32_t)CHUNK_EDGE && j >= 0 && j < (int32_t)CHUNK_EDGE) {
+		return vertices[(uint32_t)j * CHUNK_EDGE + (uint32_t)i].position.y;
+	}
+
+	return rg_planet_height(def, origin_x + (float)i * cell, origin_z + (float)j * cell);
+}
+
+/* Sky occlusion: how far the ground here sits below the ground two cells and five
+   cells around it. A hollow gathers less sky than a crest, which is all the
+   terrain shader needs to stop a canyon floor looking sunlight-flat. Costs extra
+   samples only in the five-vertex border band, where the taps leave the grid. */
+static uint8_t sky_ao_of(const rg_planet_def *def, const rg_planet_vertex *vertices, int32_t i,
+			 int32_t j, float origin_x, float origin_z, float cell)
+{
+	float height = vertices[(uint32_t)j * CHUNK_EDGE + (uint32_t)i].position.y;
+	float near_average =
+		0.25f * (tap_height(def, vertices, i - 2, j, origin_x, origin_z, cell) +
+			 tap_height(def, vertices, i + 2, j, origin_x, origin_z, cell) +
+			 tap_height(def, vertices, i, j - 2, origin_x, origin_z, cell) +
+			 tap_height(def, vertices, i, j + 2, origin_x, origin_z, cell));
+	float far_average =
+		0.25f * (tap_height(def, vertices, i - 5, j, origin_x, origin_z, cell) +
+			 tap_height(def, vertices, i + 5, j, origin_x, origin_z, cell) +
+			 tap_height(def, vertices, i, j - 5, origin_x, origin_z, cell) +
+			 tap_height(def, vertices, i, j + 5, origin_x, origin_z, cell));
 	float depth = 0.5f * (height - near_average) + 0.5f * (height - far_average);
 
 	return quantise(0.62f + depth / (9.0f * cell));
@@ -283,7 +307,9 @@ static uint64_t chunk_key(const rg_planet_def *def, rg_planet_node_id id)
 	return rg_hash_u64(key ^ z_key);
 }
 
-/* Picks one growth kind from the planet's mask, weighted by its growth table. */
+/* Picks one growth kind from the planet's mask, weighted by its growth table. A
+   planet that masks in kinds but leaves every weight at zero still grows the
+   first masked kind rather than nothing. */
 static uint8_t choose_growth(const rg_planet_def *def, float unit)
 {
 	float total = 0.0f;
@@ -441,7 +467,8 @@ bool rg_planet_build_chunk(const rg_planet_def *def, rg_planet_node_id id,
 		for (i = 0; i < CHUNK_EDGE; i++) {
 			uint32_t index = j * CHUNK_EDGE + i;
 
-			buffers->surface[index].sky_ao = sky_ao_of(buffers->vertices, i, j, cell);
+			buffers->surface[index].sky_ao = sky_ao_of(def, buffers->vertices, (int32_t)i,
+								   (int32_t)j, origin_x, origin_z, cell);
 		}
 	}
 
@@ -499,8 +526,10 @@ bool rg_planet_build_chunk(const rg_planet_def *def, rg_planet_node_id id,
 				float z = origin_z + (float)j * cell;
 				float height = rg_planet_water_height(def, x, z);
 
-				write_water_vertex(&buffers->water_vertices[j * CHUNK_EDGE + i], x, z, height);
+				write_water_vertex(&buffers->water_vertices[j * CHUNK_EDGE + i], def, x, z,
+						   height);
 				max_height = rg_max_f(max_height, height);
+				min_height = rg_min_f(min_height, height);
 			}
 		}
 		for (j = 0; j < (uint32_t)RG_PLANET_CHUNK_QUADS; j++) {
@@ -524,9 +553,11 @@ bool rg_planet_build_chunk(const rg_planet_def *def, rg_planet_node_id id,
 		uint32_t slot;
 
 		for (slot = 0; slot < CHUNK_INSTANCE_SLOTS; slot++) {
-			uint64_t hash = rg_hash_u64(key ^ ((uint64_t)slot * 0x9E3779B97F4A7C15ull));
-			float u = (float)(hash & 0xFFFFFFu) * (1.0f / 16777216.0f);
-			float v = (float)((hash >> 24) & 0xFFFFFFu) * (1.0f / 16777216.0f);
+			uint64_t seed = rg_hash_u64(key ^ ((uint64_t)slot * 0x9E3779B97F4A7C15ull));
+			uint64_t look = rg_hash_u64(seed ^ 0x165667B19E3779F9ull);
+			uint64_t shape = rg_hash_u64(seed + 0xC2B2AE3D27D4EB4Full);
+			float u = (float)(seed & 0xFFFFFFu) * (1.0f / 16777216.0f);
+			float v = (float)((seed >> 24) & 0xFFFFFFu) * (1.0f / 16777216.0f);
 			float x = origin_x + u * size;
 			float z = origin_z + v * size;
 			rg_planet_sample sample;
@@ -542,7 +573,7 @@ bool rg_planet_build_chunk(const rg_planet_def *def, rg_planet_node_id id,
 			/* Thinning proportional to the local vegetation density is what makes a
 			   sterile planet have nothing rather than a sparse scatter. */
 			{
-				float reach = (float)((hash >> 48) & 0xFFFFu) * (1.0f / 65536.0f);
+				float reach = (float)(look & 0xFFFFu) * (1.0f / 65536.0f);
 
 				if (reach > sample.vegetation) {
 					continue;
@@ -551,15 +582,17 @@ bool rg_planet_build_chunk(const rg_planet_def *def, rg_planet_node_id id,
 
 			{
 				rg_planet_instance *instance = &buffers->instances[instance_count];
-				float scale_unit = (float)((hash >> 7) & 0xFFFFu) * (1.0f / 65536.0f);
-				float yaw_unit = (float)((hash >> 39) & 0xFFFFu) * (1.0f / 65536.0f);
-				float kind_unit = (float)((hash >> 22) & 0xFFFFu) * (1.0f / 65536.0f);
+				float scale_unit = (float)(shape & 0xFFFFu) * (1.0f / 65536.0f);
+				float yaw_unit = (float)((shape >> 16) & 0xFFFFu) * (1.0f / 65536.0f);
+				float kind_unit = (float)((shape >> 32) & 0xFFFFu) * (1.0f / 65536.0f);
 
 				instance->position = rg_v3(x, sample.height, z);
 				instance->scale = 0.6f + 0.75f * scale_unit;
+				/* yaw is radians in [0, tau): the instance shader rotates the growth
+				   about +y by it. */
 				instance->yaw = yaw_unit * RG_TAU;
 				instance->kind = choose_growth(def, kind_unit);
-				instance->variant = (uint8_t)((hash >> 55) & 0xFFu);
+				instance->variant = (uint8_t)((shape >> 48) & 0xFFu);
 				instance->pad[0] = 0u;
 				instance->pad[1] = 0u;
 				max_instance_y =

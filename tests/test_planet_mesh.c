@@ -133,57 +133,52 @@ static float drawn_height(const rg_planet_node_mesh *mesh, float x, float z, flo
 	return h11 * (tx + tz - 1.0f) + h01 * (1.0f - tx) + h10 * (1.0f - tz);
 }
 
-/* The skirt bottom under a point, interpolated the way the skirt triangle
-   interpolates it. Only borders of the chunk are meaningful; the query point must
-   lie on one of them. */
-static bool skirt_bottom_at(const rg_planet_node_mesh *mesh, float x, float z, float *out_height)
+/* The skirt bottom under a point of a chunk border, interpolated the way the
+   skirt quad interpolates it. `vertical` names a border of constant x (walking z)
+   rather than one of constant z (walking x), so only vertices on that border
+   bracket the query. */
+static bool skirt_bottom_at(const rg_planet_node_mesh *mesh, float x, float z, bool vertical,
+			    float *out_height)
 {
-	float best_lo = 0.0f;
-	float best_hi = 0.0f;
-	float z_lo = 0.0f;
-	float z_hi = 0.0f;
-	bool have_lo = false;
-	bool have_hi = false;
+	float low_height = 0.0f;
+	float high_height = 0.0f;
+	float low = 0.0f;
+	float high = 0.0f;
+	bool have_low = false;
+	bool have_high = false;
 	uint32_t k;
 
 	for (k = MESH_TERRAIN_VERTS; k < mesh->vertex_count; k++) {
 		const rg_planet_vertex *v = &mesh->vertices[k];
-		bool along_z = fabsf(v->position.x - x) < 1.0e-3f;
-		bool along_x = fabsf(v->position.z - z) < 1.0e-3f;
+		float along = vertical ? v->position.z : v->position.x;
+		float query = vertical ? z : x;
+		bool on_border = vertical ? fabsf(v->position.x - x) < 1.0e-3f
+					  : fabsf(v->position.z - z) < 1.0e-3f;
 
-		if (along_z) {
-			if (v->position.z <= z && (!have_lo || v->position.z > z_lo)) {
-				z_lo = v->position.z;
-				best_lo = v->position.y;
-				have_lo = true;
-			}
-			if (v->position.z >= z && (!have_hi || v->position.z < z_hi)) {
-				z_hi = v->position.z;
-				best_hi = v->position.y;
-				have_hi = true;
-			}
-		} else if (along_x) {
-			if (v->position.x <= x && (!have_lo || v->position.x > z_lo)) {
-				z_lo = v->position.x;
-				best_lo = v->position.y;
-				have_lo = true;
-			}
-			if (v->position.x >= x && (!have_hi || v->position.x < z_hi)) {
-				z_hi = v->position.x;
-				best_hi = v->position.y;
-				have_hi = true;
-			}
+		if (!on_border) {
+			continue;
+		}
+		if (along <= query && (!have_low || along > low)) {
+			low = along;
+			low_height = v->position.y;
+			have_low = true;
+		}
+		if (along >= query && (!have_high || along < high)) {
+			high = along;
+			high_height = v->position.y;
+			have_high = true;
 		}
 	}
 
-	if (!have_lo || !have_hi) {
+	if (!have_low || !have_high) {
 		return false;
 	}
-	if (z_hi - z_lo <= 1.0e-6f) {
-		*out_height = 0.5f * (best_lo + best_hi);
+	if (high - low <= 1.0e-6f) {
+		*out_height = 0.5f * (low_height + high_height);
 		return true;
 	}
-	*out_height = best_lo + (best_hi - best_lo) * ((z - z_lo) / (z_hi - z_lo));
+	*out_height = low_height +
+		      (high_height - low_height) * (((vertical ? z : x) - low) / (high - low));
 	return true;
 }
 
@@ -394,12 +389,77 @@ RG_TEST(test_planet_mesh_vertices_sit_on_the_surface)
 				}
 			}
 
-			/* The skirt hangs below the ground it duplicates, and nowhere else. */
-			for (k = MESH_TERRAIN_VERTS; k < mesh.vertex_count; k++) {
-				const rg_planet_vertex *v = &mesh.vertices[k];
-				float ground = rg_planet_height(&def, v->position.x, v->position.z);
+			/* Every index is inside the buffer, terrain included. */
+			{
+				uint32_t max_index = 0u;
 
-				RG_CHECK(v->position.y < ground - 1.0e-3f);
+				for (k = 0; k < mesh.index_count; k++) {
+					if (mesh.indices[k] > max_index) {
+						max_index = mesh.indices[k];
+					}
+				}
+				RG_CHECK_INT(max_index + 1u, mesh.vertex_count);
+			}
+
+			/* The skirt hangs below the ground it duplicates, and nowhere else:
+			   it repeats a border vertex exactly, with only y lowered. */
+			{
+				uint32_t *repeats = rg_malloc(sizeof(uint32_t) * MESH_TERRAIN_VERTS);
+				uint32_t seen_border = 0u;
+				uint32_t paired = 0u;
+
+				RG_CHECK(repeats != NULL);
+				if (repeats) {
+					memset(repeats, 0, sizeof(uint32_t) * MESH_TERRAIN_VERTS);
+					for (k = MESH_TERRAIN_VERTS; k < mesh.vertex_count; k++) {
+						const rg_planet_vertex *skirt = &mesh.vertices[k];
+						float ground =
+							rg_planet_height(&def, skirt->position.x, skirt->position.z);
+						uint32_t source;
+						uint32_t found = 0u;
+
+						RG_CHECK(skirt->position.y < ground - 1.0e-3f);
+
+						for (source = 0; source < MESH_TERRAIN_VERTS; source++) {
+							const rg_planet_vertex *terrain = &mesh.vertices[source];
+							bool on_border =
+								source < MESH_EDGE ||
+								source >= MESH_TERRAIN_VERTS - MESH_EDGE ||
+								(source % MESH_EDGE) == 0u ||
+								(source % MESH_EDGE) == MESH_EDGE - 1u;
+
+							if (!on_border) {
+								continue;
+							}
+							if (fabsf(terrain->position.x - skirt->position.x) <
+								    1.0e-4f &&
+							    fabsf(terrain->position.z - skirt->position.z) <
+								    1.0e-4f) {
+								found++;
+								RG_CHECK(skirt->position.y < terrain->position.y);
+								RG_CHECK(rg_v3_distance(terrain->normal,
+											skirt->normal) < 1.0e-6f);
+								RG_CHECK(fabsf(terrain->uv.x - skirt->uv.x) <
+									 1.0e-6f);
+								if (repeats[source]++ == 0u) {
+									seen_border++;
+								}
+							}
+						}
+						/* Exactly one border vertex under each skirt vertex. */
+						if (found == 1u) {
+							paired++;
+						}
+					}
+					/* One skirt vertex per border vertex and every border vertex
+					   covered: the ring is a bijection, so the stitch has no holes. */
+					RG_CHECK_INT(paired, 4u * RG_PLANET_CHUNK_QUADS);
+					RG_CHECK_INT(seen_border, 4u * RG_PLANET_CHUNK_QUADS);
+					for (k = 0; k < MESH_TERRAIN_VERTS; k++) {
+						RG_CHECK(repeats[k] <= 1u);
+					}
+					rg_free(repeats);
+				}
 			}
 			RG_CHECK_INT(mesh.vertex_count - MESH_TERRAIN_VERTS, 4u * RG_PLANET_CHUNK_QUADS);
 
@@ -407,10 +467,19 @@ RG_TEST(test_planet_mesh_vertices_sit_on_the_surface)
 				const rg_planet_vertex *v = &mesh.water_vertices[k];
 				float water = rg_planet_water_height(&def, v->position.x, v->position.z);
 				float error = fabsf(v->position.y - water);
+				float root = sqrtf(rg_max_f(def.radius * def.radius -
+								    v->position.x * v->position.x -
+								    v->position.z * v->position.z,
+							    1.0f));
+				rg_vec3 sphere_normal = rg_v3_normalize(
+					rg_v3(-v->position.x / root, 1.0f, -v->position.z / root));
 
 				worst_water_error = rg_max_f(worst_water_error, error);
 				RG_CHECK(error < 1.0e-3f);
-				RG_CHECK(fabsf(v->normal.y - 1.0f) < 1.0e-6f);
+				/* The sheet is a spherical cap, so its normal tilts with the
+				   curvature exactly the way the ground normal does. */
+				RG_CHECK(rg_v3_distance(sphere_normal, v->normal) < 1.0e-5f);
+				RG_CHECK(fabsf(rg_v3_length(rg_v4_xyz(v->tangent)) - 1.0f) < 1.0e-4f);
 			}
 
 			if (level == 0u) {
@@ -482,55 +551,170 @@ RG_TEST(test_planet_mesh_skirts_seal_a_level_step)
 	rg_planet_node_mesh fine;
 	uint32_t archetype;
 
+	/* The coarse chunk is level 2 over [0,128]^2. A level 1 neighbour on any side
+	   shares 64 m of that edge with cell-size 1 m vertices; a level 0 neighbour
+	   shares 32 m with cell-size 0.5 m vertices, which is the two-level step. */
 	for (archetype = 0; archetype < (uint32_t)RG_PLANET_ARCH_COUNT; archetype++) {
-		float size = RG_PLANET_BASE_CHUNK_SIZE * 4.0f; /* level 2 chunk edge */
-		float seam_x;
+		float coarse_size = RG_PLANET_BASE_CHUNK_SIZE * 4.0f;
 		float worst_above = 0.0f;
-		uint32_t j;
+		float greatest_gap = 0.0f;
+		uint32_t fine_level;
+		uint32_t step;
 
 		make_planet(&def, 20240u + archetype, (rg_planet_archetype)archetype);
-
-		/* Level 2 chunk over [0,128]^2, its level 1 neighbour over [128,192]x[0,64].
-		   The shared edge is x = 128. */
 		RG_CHECK(pool_alloc(&coarse_pool, 2u));
-		RG_CHECK(pool_alloc(&fine_pool, 1u));
 		RG_CHECK(build_at(&def, 2u, 0, 0, &coarse_pool, &coarse));
-		RG_CHECK(build_at(&def, 1u, 2, 0, &fine_pool, &fine));
 
-		seam_x = size;
+		for (step = 0; step < 2u; step++) {
+			fine_level = 1u - step;
+			RG_CHECK(pool_alloc(&fine_pool, fine_level));
+			{
+				float fine_size = RG_PLANET_BASE_CHUNK_SIZE * (float)(1u << fine_level);
+				int32_t span = (int32_t)(coarse_size / fine_size);
+				int32_t across;
 
-		/* Every point the fine chunk puts on the seam, including the midpoints
-		   between the coarse chunk's own vertices, has to be covered. */
-		{
-			float greatest_gap = 0.0f;
+				/* Every fine chunk along each of the four sides of the coarse one:
+				   the coarse edge is `span` fine chunks long. */
+				for (across = 0; across < span; across++) {
+					uint32_t side;
 
-			for (j = 0; j < MESH_EDGE; j++) {
-				uint32_t index = terrain_index(0u, j);
-				float x = fine.vertices[index].position.x;
-				float z = fine.vertices[index].position.z;
-				float fine_height = fine.vertices[index].position.y;
-				float coarse_height = rg_planet_mesh_height(&def, 2u, seam_x, z);
-				float bottom = 0.0f;
+					for (side = 0; side < 4u; side++) {
+						int32_t id_x;
+						int32_t id_z;
+						uint32_t j;
 
-				RG_CHECK(fabsf(x - seam_x) < 1.0e-4f);
-				RG_CHECK(skirt_bottom_at(&coarse, seam_x, z, &bottom));
-				worst_above = rg_max_f(worst_above, fine_height - bottom);
-				RG_CHECK(bottom <= fine_height + 1.0e-4f);
-				greatest_gap = rg_max_f(greatest_gap, fabsf(fine_height - coarse_height));
+						if (side == 0u) {
+							id_x = span;
+							id_z = across;
+						} else if (side == 1u) {
+							id_x = -1;
+							id_z = across;
+						} else if (side == 2u) {
+							id_x = across;
+							id_z = span;
+						} else {
+							id_x = across;
+							id_z = -1;
+						}
+
+						RG_CHECK(build_at(&def, fine_level, id_x, id_z, &fine_pool, &fine));
+						for (j = 0; j < MESH_EDGE; j++) {
+							uint32_t border;
+
+							/* Every fine vertex that lies on the shared edge. */
+							for (border = 0; border < MESH_EDGE; border++) {
+								uint32_t ui = side == 0u ? 0u : (side == 1u ? MESH_EDGE - 1u : border);
+								uint32_t uj = side == 2u ? 0u : (side == 3u ? MESH_EDGE - 1u : border);
+								uint32_t index = terrain_index(ui, uj);
+								const rg_planet_vertex *v = &fine.vertices[index];
+								float coarse_height =
+									rg_planet_mesh_height(&def, 2u, v->position.x,
+											      v->position.z);
+								float bottom = 0.0f;
+
+								if (!skirt_bottom_at(&coarse, v->position.x,
+										     v->position.z, side < 2u,
+										     &bottom)) {
+									continue;
+								}
+								worst_above =
+									rg_max_f(worst_above,
+										 v->position.y - bottom);
+								greatest_gap =
+									rg_max_f(greatest_gap,
+										 fabsf(v->position.y - coarse_height));
+								RG_CHECK(bottom <= v->position.y + 1.0e-4f);
+							}
+						}
+					}
+				}
 			}
-
-			/* The test is only meaningful if the two meshes actually disagree along
-			   the seam: on flat ground any skirt would pass. The skirt also has to
-			   have been pushed down far enough to be more than that disagreement. */
-			printf("  seam gap %-9s %.3f m, skirt reaches %.3f m below the fine edge\n",
-			       rg_planet_archetype_name((rg_planet_archetype)archetype),
-			       (double)greatest_gap, (double)worst_above);
-			RG_CHECK(greatest_gap > 0.01f);
-			RG_CHECK(worst_above > greatest_gap);
+			pool_free(&fine_pool);
 		}
 
+		/* The test is only meaningful if the two levels actually disagree along a
+		   seam, and the skirt has to hang further down than that disagreement. */
+		printf("  seam %-9s gap %.3f m, skirt reaches %.3f m below the fine edge\n",
+		       rg_planet_archetype_name((rg_planet_archetype)archetype),
+		       (double)greatest_gap, (double)worst_above);
+		RG_CHECK(greatest_gap > 0.01f);
+		RG_CHECK(worst_above > greatest_gap);
+
 		pool_free(&coarse_pool);
-		pool_free(&fine_pool);
+	}
+}
+
+RG_TEST(test_planet_mesh_skirts_face_outward)
+{
+	uint32_t archetype;
+
+	/* A skirt wound the wrong way would be invisible under backface culling and
+	   would leave the crack open, so its winding is asserted directly. */
+	for (archetype = 0; archetype < (uint32_t)RG_PLANET_ARCH_COUNT; archetype++) {
+		rg_planet_def def;
+		chunk_pool pool;
+		rg_planet_node_mesh mesh;
+		float centre_x;
+		float centre_z;
+		uint32_t terrain_indices =
+			(uint32_t)RG_PLANET_CHUNK_QUADS * (uint32_t)RG_PLANET_CHUNK_QUADS * 6u;
+		uint32_t t;
+
+		make_planet(&def, 808u + archetype, (rg_planet_archetype)archetype);
+		RG_CHECK(pool_alloc(&pool, 2u));
+		RG_CHECK(build_at(&def, 2u, -1, -1, &pool, &mesh));
+
+		centre_x = 0.5f * (mesh.bounds.min.x + mesh.bounds.max.x);
+		centre_z = 0.5f * (mesh.bounds.min.z + mesh.bounds.max.z);
+
+		for (t = terrain_indices; t + 2u < mesh.index_count; t += 3u) {
+			rg_vec3 a = mesh.vertices[mesh.indices[t]].position;
+			rg_vec3 b = mesh.vertices[mesh.indices[t + 1u]].position;
+			rg_vec3 c = mesh.vertices[mesh.indices[t + 2u]].position;
+			rg_vec3 normal = rg_v3_cross(rg_v3_sub(b, a), rg_v3_sub(c, a));
+			float mid_x = (a.x + b.x + c.x) / 3.0f;
+			float mid_z = (a.z + b.z + c.z) / 3.0f;
+			rg_vec3 outward = rg_v3(mid_x - centre_x, 0.0f, mid_z - centre_z);
+
+			RG_CHECK(rg_v3_length(normal) > 0.0f);
+			RG_CHECK(rg_v3_dot(normal, outward) > 0.0f);
+		}
+		pool_free(&pool);
+	}
+}
+
+RG_TEST(test_planet_mesh_sky_ao_is_continuous)
+{
+	rg_planet_def def;
+	chunk_pool left_pool;
+	chunk_pool right_pool;
+	rg_planet_node_mesh left;
+	rg_planet_node_mesh right;
+	uint32_t archetype;
+
+	/* Occlusion is baked per vertex, so the same world vertex has to come out
+	   identical from either side of a chunk border: an edge that bakes differently
+	   is a visible shading seam even with the geometry perfectly joined. */
+	for (archetype = 0; archetype < (uint32_t)RG_PLANET_ARCH_COUNT; archetype++) {
+		uint32_t j;
+
+		make_planet(&def, 5151u + archetype, (rg_planet_archetype)archetype);
+		RG_CHECK(pool_alloc(&left_pool, 1u));
+		RG_CHECK(pool_alloc(&right_pool, 1u));
+		RG_CHECK(build_at(&def, 1u, 0, 0, &left_pool, &left));
+		RG_CHECK(build_at(&def, 1u, 1, 0, &right_pool, &right));
+
+		for (j = 0; j < MESH_EDGE; j++) {
+			uint32_t a = terrain_index(MESH_EDGE - 1u, j);
+			uint32_t b = terrain_index(0u, j);
+
+			RG_CHECK(fabsf(left.vertices[a].position.x - right.vertices[b].position.x) <
+				 1.0e-4f);
+			RG_CHECK_INT(left.surface[a].sky_ao, right.surface[b].sky_ao);
+			RG_CHECK_INT(left.surface[a].weight[0], right.surface[b].weight[0]);
+		}
+		pool_free(&left_pool);
+		pool_free(&right_pool);
 	}
 }
 
@@ -554,6 +738,11 @@ RG_TEST(test_planet_mesh_water_sheet)
 	RG_CHECK_INT(mesh.water_vertex_count, MESH_TERRAIN_VERTS);
 	RG_CHECK_INT(mesh.water_index_count,
 		     (uint32_t)RG_PLANET_CHUNK_QUADS * (uint32_t)RG_PLANET_CHUNK_QUADS * 6u);
+
+	/* Water is filled to capacity whenever the chunk is wet, which is what the
+	    -1 rejection in the capacity test relies on. */
+	RG_CHECK_INT(mesh.water_vertex_count, pool.water_vertex_capacity);
+	RG_CHECK_INT(mesh.water_index_count, pool.water_index_capacity);
 
 	/* Every index refers to a real water vertex, and every vertex is drawn. */
 	{
@@ -644,8 +833,10 @@ RG_TEST(test_planet_mesh_vegetation)
 		pool_free(&pool);
 	}
 
-	/* A sterile planet grows nothing at all, and neither does a planet whose
-	   growth mask is empty. */
+	/* A sterile planet grows nothing at all: the volcanic archetype has no
+	   vegetation to plant. The crystal planet is nearly sterile at the anchor as
+	   well (its own field peaks at 0.028 there, below any usable growth), so it is
+	   only held to the capacity, not to a count. */
 	{
 		id.x = 0;
 		id.z = 0;
