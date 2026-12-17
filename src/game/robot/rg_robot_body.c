@@ -50,8 +50,8 @@ static void head(rg_robot_body *body)
 	     S(0.0f, 0.10f, -0.02f), NO_ROT, 0);
 	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_HULL, RG_BONE_HEAD, S(0.24f, 0.07f, 0.22f),
 	     S(0.0f, 0.0f, -0.03f), NO_ROT, 0);
-	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_HULL, RG_BONE_HEAD, S(0.20f, 0.06f, 0.14f),
-	     S(0.0f, 0.20f, 0.03f), NO_ROT, 0);
+	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_HULL, RG_BONE_HEAD, S(0.20f, 0.04f, 0.20f),
+	     S(0.0f, 0.175f, -0.03f), NO_ROT, 0);
 	push(body, RG_PRIM_CYLINDER, RG_ROBOT_MAT_ACTUATOR, RG_BONE_HEAD, S(0.035f, 0.05f, 0.0f),
 	     S(0.0f, -0.03f, 0.0f), NO_ROT, 0);
 	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_EMITTER, RG_BONE_HEAD, S(0.24f, 0.030f, 0.015f),
@@ -72,8 +72,8 @@ static void neck(rg_robot_body *body)
 {
 	push(body, RG_PRIM_CYLINDER, RG_ROBOT_MAT_ACTUATOR, RG_BONE_NECK, S(0.052f, 0.10f, 0.0f),
 	     S(0.0f, 0.02f, 0.0f), NO_ROT, 0);
-	push(body, RG_PRIM_TORUS, RG_ROBOT_MAT_TRIM, RG_BONE_NECK, S(0.062f, 0.012f, 0.0f),
-	     S(0.0f, 0.05f, 0.0f), NO_ROT, 0);
+	push(body, RG_PRIM_TORUS, RG_ROBOT_MAT_TRIM, RG_BONE_NECK, S(0.058f, 0.010f, 0.0f),
+	     S(0.0f, 0.02f, 0.0f), NO_ROT, 0);
 	push(body, RG_PRIM_BOX, RG_ROBOT_MAT_ACTUATOR, RG_BONE_NECK, S(0.10f, 0.05f, 0.06f),
 	     S(0.0f, -0.02f, 0.03f), NO_ROT, 0);
 }
