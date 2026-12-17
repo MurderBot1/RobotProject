@@ -4,6 +4,7 @@
 #include <windows.h>
 
 #include "diag.h"
+#include "rg_alien_material.h"
 #include "rg_alien_render.h"
 #include "game.h"
 #include "rg_asset.h"
@@ -126,8 +127,12 @@ struct rg_game {
 	 * not scene entities yet: a shipped planet spawns them through the scene, and
 	 * this showcase exists to judge the geometry and the materials. */
 	rg_alien_render *aliens;
+	rg_alien_maps crystal_maps;
 	rg_arena alien_arena;
 	rg_vec2 alien_stage;
+	rg_vec3 alien_view_eye;
+	rg_vec3 alien_view_look;
+	bool alien_view_valid;
 
 	rg_component_type type_transform;
 	rg_component_type type_renderable;
@@ -677,15 +682,25 @@ static void build_materials(rg_game *game)
 	desc.debug_name = "rock";
 	game->material_rock = rg_gfx_material_create(game->gfx, &desc);
 
+	/* Faceted mineral maps, so the prop reads as rock instead of a flat cyan
+	 * placeholder slab. */
+	if (rg_alien_maps_build_mineral(game->gfx, rg_v3(0.16f, 0.38f, 0.44f), 90210u, 512u,
+					&game->crystal_maps)) {
+		desc.albedo = game->crystal_maps.albedo;
+		desc.normal = game->crystal_maps.normal;
+		desc.orm = game->crystal_maps.orm;
+	} else {
+		desc.albedo = RG_TEXTURE_NONE;
+		desc.normal = RG_TEXTURE_NONE;
+		desc.orm = game->tex_orm;
+	}
 	desc.shader = RG_SHADER_STANDARD;
-	desc.albedo = RG_TEXTURE_NONE;
-	desc.normal = RG_TEXTURE_NONE;
-	desc.orm = game->tex_orm;
-	desc.albedo_tint = rg_v4(0.10f, 0.42f, 0.52f, 1.0f);
-	desc.roughness = 0.22f;
-	desc.metallic = 0.15f;
-	desc.normal_strength = 0.0f;
-	desc.emissive = 0.30f;
+	desc.albedo_tint = rg_v4(1.0f, 1.0f, 1.0f, 1.0f);
+	desc.uv_scale = rg_v2(2.0f, 2.0f);
+	desc.roughness = 0.30f;
+	desc.metallic = 0.10f;
+	desc.normal_strength = 1.0f;
+	desc.emissive = 0.04f;
 	desc.opacity = 1.0f;
 	desc.debug_name = "crystal";
 	game->material_crystal = rg_gfx_material_create(game->gfx, &desc);
@@ -695,14 +710,25 @@ static void build_materials(rg_game *game)
 
 /* --- aliens --- */
 
+/* The showcase stands the row on a level pad at the stage's own height. Feet IK
+ * to the terrain would otherwise put each creature on a different slope of a
+ * ridge, which reads as half-buried legs and cannot be framed as a lineup. */
+static float alien_pad_height;
+
 static float alien_ground_height(void *user, float x, float z)
 {
-	return terrain_at((const rg_game *)user, x, z);
+	(void)user;
+	(void)x;
+	(void)z;
+	return alien_pad_height;
 }
 
 static rg_vec3 alien_ground_normal(void *user, float x, float z)
 {
-	return terrain_normal_at((const rg_game *)user, x, z);
+	(void)user;
+	(void)x;
+	(void)z;
+	return rg_v3(0.0f, 1.0f, 0.0f);
 }
 
 /* One of each species in a line along X, spaced by each creature's own size, plus
@@ -721,11 +747,13 @@ static void build_aliens(rg_game *game)
 	}
 	stage = rg_v2(0.0f, 11.0f);
 	game->alien_stage = stage;
+	alien_pad_height = terrain_at(game, stage.x, stage.y) + 0.05f;
 	if (!rg_arena_create(&game->alien_arena, 256u * RG_MIB, "alien render meshes")) {
 		return;
 	}
 	game->aliens = rg_alien_render_create(game->gfx, &game->alien_arena, 16u);
 	if (!game->aliens) {
+		rg_diag_log("demo: alien render create failed");
 		return;
 	}
 	/* Lay the line out first, then place it centred on the origin: a row that
@@ -739,16 +767,30 @@ static void build_aliens(rg_game *game)
 		for (uint32_t i = 0; i < sizeof order / sizeof order[0]; i++) {
 			rg_alien_genome_variant(order[i], 5150u, (i * 3u) % RG_ALIEN_MORPH_VARIANTS,
 						&genomes[i]);
-			offsets[i] = genomes[i].body_radius * genomes[i].scale * 3.4f;
+			offsets[i] = genomes[i].body_radius * genomes[i].scale * 2.6f;
 			half += offsets[i] * (i == 0 ? 1.0f : 2.0f);
 		}
 		cursor = -half * 0.5f;
+		/* Frame from the row's real width: half a row's width over the horizontal
+		 * half-fov is the distance at which it exactly fills the frame, times a
+		 * margin. Guessing this produced a cropped row every time. */
+		{
+			float fov_y = 68.0f * RG_DEG_TO_RAD;
+			float fov_x = 2.0f * atanf(tanf(fov_y * 0.5f) * (16.0f / 9.0f));
+			float distance = (half * 0.5f) / tanf(fov_x * 0.5f) * 0.80f;
+
+			float eye_x = stage.x;
+			float eye_z = stage.y + distance;
+
+			game->alien_view_eye =
+				rg_v3(eye_x, alien_pad_height + distance * 0.12f + 1.5f, eye_z);
+			game->alien_view_look = rg_v3(stage.x, alien_pad_height + 1.4f, stage.y);
+			game->alien_view_valid = true;
+		}
 		for (uint32_t i = 0; i < sizeof order / sizeof order[0]; i++) {
 			cursor += offsets[i];
 			rg_alien_render_place(game->aliens, &genomes[i],
-					      rg_v3(cursor + stage.x - 0.0f,
-						    terrain_at(game, cursor + stage.x, stage.y),
-						    stage.y),
+					      rg_v3(cursor + stage.x, alien_pad_height, stage.y),
 					      RG_PI + 0.12f * ((float)i - 3.0f));
 			cursor += offsets[i];
 		}
@@ -759,8 +801,7 @@ static void build_aliens(rg_game *game)
 
 		rg_alien_genome_variant(RG_ALIEN_SPECIES_SWARMER, 5150u, i, &genome);
 		rg_alien_render_place(game->aliens, &genome,
-				      rg_v3(x + stage.x, terrain_at(game, x + stage.x, stage.y + 4.5f),
-					    stage.y + 4.5f), RG_PI);
+				      rg_v3(x + stage.x, alien_pad_height, stage.y + 4.5f), RG_PI);
 	}
 }
 
@@ -1068,12 +1109,9 @@ static void apply_shot(rg_game *game, const rg_shot *shot)
 	params->saturation = 1.06f;
 	params->contrast = 1.03f;
 
-	if (!strcmp(shot->name, "scene-04-aliens")) {
-		rg_vec3 stage = rg_v3(game->alien_stage.x, 0.0f, game->alien_stage.y);
-
-		eye = rg_v3(stage.x, terrain_at(game, stage.x, stage.z + 16.0f) + 6.5f,
-			    stage.z + 16.0f);
-		look = rg_v3(stage.x, terrain_at(game, stage.x, stage.z) + 1.3f, stage.z);
+	if (!strcmp(shot->name, "scene-04-aliens") && game->alien_view_valid) {
+		eye = game->alien_view_eye;
+		look = game->alien_view_look;
 	} else if (shot->anchored) {
 		eye = rg_v3(shot->anchor_eye.x,
 			    terrain_at(game, shot->anchor_eye.x, shot->anchor_eye.z) + shot->anchor_eye.y,
@@ -1160,6 +1198,13 @@ static void demo_draw_scene(rg_game *game, uint32_t view_index)
 	}
 
 	if (view_index == 0u && game->aliens) {
+		static uint32_t reported;
+
+		if (reported < 3u) {
+			rg_diag_log("demo: alien draw call %u, %u creatures", reported,
+				    rg_alien_render_count(game->aliens));
+			reported++;
+		}
 		rg_alien_render_draw(game->aliens, game->gfx, view_index);
 	}
 
@@ -1315,7 +1360,11 @@ static bool demo_render_frame(rg_game *game, double frame_seconds)
 	}
 
 	rg_game_frame_rate(game, &average_fps, NULL);
-	demo_draw_overlay(game, average_fps);
+	/* A capture is presented as the game, not as a debug view: no fps readout, no
+	 * asset counters burned into the frame. */
+	if (!game->capture_mode) {
+		demo_draw_overlay(game, average_fps);
+	}
 
 	rg_gfx_frame_end(game->gfx);
 
