@@ -3,7 +3,6 @@
 #include <math.h>
 #include <string.h>
 
-#include "rg_view.h"
 #include "rg_planet.h"
 #include "rg_planet_material.h"
 #include "rg_rover_body.h"
@@ -35,6 +34,9 @@ typedef struct {
 	rg_planet_mesh_buffers buffers;
 	rg_mesh tiles[ROVER_TILES * ROVER_TILES];
 	uint32_t tile_count;
+	rg_texture ground_albedo;
+	rg_texture ground_normal;
+	rg_texture ground_orm;
 	rg_material ground;
 	/* Rover. */
 	rg_texture hull_albedo;
@@ -129,6 +131,26 @@ static rg_texture generate_texture(rg_gfx *gfx, rg_texgen_kind kind, uint32_t se
 	return out;
 }
 
+static rg_texture upload_texture(rg_gfx *gfx, const rg_texture_gen_desc *desc, rg_arena *arena,
+				 bool srgb)
+{
+	rg_texture_data data;
+	rg_texture_desc texture_desc;
+
+	memset(&data, 0, sizeof data);
+	if (!rg_texture_generate(desc, &data, arena)) {
+		return RG_TEXTURE_NONE;
+	}
+	memset(&texture_desc, 0, sizeof texture_desc);
+	texture_desc.width = data.width;
+	texture_desc.height = data.height;
+	texture_desc.format = srgb ? RG_TEXTURE_RGBA8_SRGB : data.format;
+	texture_desc.generate_mips = false;
+	texture_desc.repeat = true;
+	texture_desc.debug_name = "rover-ground";
+	return rg_gfx_texture_create(gfx, &texture_desc, data.pixels, data.mip_count);
+}
+
 static rg_mesh compose_node(rg_gfx *gfx, const rg_rover_body *body, rg_rover_node node,
 			    uint32_t materials)
 {
@@ -201,8 +223,6 @@ static bool build_ground(rg_gfx *gfx, const rg_vec3 standing)
 {
 	rg_planet_material_desc material;
 	rg_texture_gen_desc normal_desc;
-	rg_texture normal;
-	rg_texture orm;
 	rg_arena arena;
 	rg_material_desc desc;
 	int32_t base_x;
@@ -275,40 +295,22 @@ static bool build_ground(rg_gfx *gfx, const rg_vec3 standing)
 		return false;
 	}
 	rg_planet_material_desc_for(&g_rover.def, RG_BIOME_REGOLITH, &material);
-	{
-		rg_texture_data data;
-		rg_texture_desc texture_desc;
-
-		memset(&data, 0, sizeof data);
-		if (!rg_texture_generate(&material.desc, &data, &arena)) {
-			rg_arena_release(&arena);
-			return false;
-		}
-		memset(&texture_desc, 0, sizeof texture_desc);
-		texture_desc.width = data.width;
-		texture_desc.height = data.height;
-		texture_desc.format = RG_TEXTURE_RGBA8_SRGB;
-		texture_desc.generate_mips = false;
-		texture_desc.repeat = true;
-		texture_desc.debug_name = "rover ground albedo";
-		g_rover.hull_orm = rg_gfx_texture_create(gfx, &texture_desc, data.pixels, data.mip_count);
-		rg_arena_release(&arena);
-	}
-
+	g_rover.ground_albedo = upload_texture(gfx, &material.desc, &arena, true);
 	normal_desc = material.desc;
 	normal_desc.kind = RG_TEXGEN_NORMAL;
-	normal = generate_texture(gfx, normal_desc.kind, normal_desc.seed, normal_desc.scale,
-				  normal_desc.color_a, normal_desc.color_b, normal_desc.roughness_base,
-				  normal_desc.metallic_base, RG_TEXTURE_RGBA8);
-	orm = generate_texture(gfx, RG_TEXGEN_ORM, normal_desc.seed, normal_desc.scale,
-			       normal_desc.color_a, normal_desc.color_b, normal_desc.roughness_base,
-			       normal_desc.metallic_base, RG_TEXTURE_RGBA8);
+	g_rover.ground_normal = upload_texture(gfx, &normal_desc, &arena, false);
+	normal_desc.kind = RG_TEXGEN_ORM;
+	g_rover.ground_orm = upload_texture(gfx, &normal_desc, &arena, false);
+	rg_arena_release(&arena);
+	if (g_rover.ground_albedo == RG_TEXTURE_NONE) {
+		return false;
+	}
 
 	memset(&desc, 0, sizeof desc);
 	desc.shader = RG_SHADER_STANDARD;
-	desc.albedo = g_rover.hull_orm;
-	desc.normal = normal;
-	desc.orm = orm;
+	desc.albedo = g_rover.ground_albedo;
+	desc.normal = g_rover.ground_normal;
+	desc.orm = g_rover.ground_orm;
 	desc.albedo_tint = rg_v4(1.0f, 1.0f, 1.0f, 1.0f);
 	desc.uv_scale = rg_v2(1.0f / material.tile_metres, 1.0f / material.tile_metres);
 	desc.roughness = material.desc.roughness_base;
@@ -319,9 +321,6 @@ static bool build_ground(rg_gfx *gfx, const rg_vec3 standing)
 	desc.debug_name = "rover ground";
 	g_rover.ground = rg_gfx_material_create(gfx, &desc);
 
-	/* The ground albedo above shares a slot with the hull's ORM by name only; give the
-	   hull its own maps now that the ground has taken this one. */
-	g_rover.hull_orm = RG_TEXTURE_NONE;
 	return g_rover.ground != RG_MATERIAL_NONE;
 }
 
@@ -473,13 +472,8 @@ static void rover_draw(rg_gfx *gfx, const rg_gfx_frame_params *params)
 static void rover_aim(rg_gfx_frame *frame, float side, float distance, float height, float look_up,
 		      float fov_deg)
 {
-	rg_gfx_view *view = &frame->views[0];
 	rg_vec3 eye;
 	rg_vec3 look;
-	rg_vec3 direction;
-	float horizontal;
-	float aspect;
-	rg_camera camera;
 
 	if (!rover_build()) {
 		return;
@@ -488,29 +482,7 @@ static void rover_aim(rg_gfx_frame *frame, float side, float distance, float hei
 	eye = rg_v3(g_rover.position.x + side, 0.0f, g_rover.position.z - distance);
 	eye.y = rg_planet_height(&g_rover.def, eye.x, eye.z) + height;
 	look = rg_v3(g_rover.position.x, g_rover.position.y + look_up, g_rover.position.z);
-
-	direction = rg_v3_sub(look, eye);
-	horizontal = sqrtf(direction.x * direction.x + direction.z * direction.z);
-
-	memset(&camera, 0, sizeof(camera));
-	camera.position = eye;
-	camera.rotation = rg_quat_yaw_pitch_roll(atan2f(direction.x, -direction.z),
-						 atan2f(direction.y, horizontal > 1.0e-5f ? horizontal : 1.0e-5f),
-						 0.0f);
-	camera.fov_y = fov_deg * RG_DEG_TO_RAD;
-	camera.z_near = 0.12f;
-	camera.z_far = 3000.0f;
-	camera.kind = RG_VIEW_FIRST_PERSON;
-
-	aspect = view->height > 0.0f ? view->width / view->height : 16.0f / 9.0f;
-	view->view = rg_camera_view_matrix(&camera);
-	view->projection = rg_camera_projection_matrix(&camera, aspect);
-	view->view_projection = rg_mat4_mul(view->projection, view->view);
-	view->position = camera.position;
-	view->rotation = camera.rotation;
-	view->fov_y = camera.fov_y;
-	view->z_near = camera.z_near;
-	view->z_far = camera.z_far;
+	rg_demo_scene_aim(frame, eye, look, fov_deg);
 }
 
 static void rover_frame_hero(rg_gfx_frame *frame)
