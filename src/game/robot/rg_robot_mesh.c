@@ -214,15 +214,15 @@ rg_material_desc rg_robot_material_desc(rg_robot_material material, rg_vec3 squa
 
 	switch (material) {
 	case RG_ROBOT_MAT_HULL:
-		desc.albedo_tint = rg_v4(0.46f, 0.5f, 0.44f, 1.0f);
-		desc.roughness = 0.62f;
-		desc.metallic = 0.15f;
+		desc.albedo_tint = rg_v4(0.36f, 0.38f, 0.31f, 1.0f);
+		desc.roughness = 0.72f;
+		desc.metallic = 0.05f;
 		desc.debug_name = "robot hull";
 		break;
 	case RG_ROBOT_MAT_ACTUATOR:
-		desc.albedo_tint = rg_v4(0.16f, 0.17f, 0.18f, 1.0f);
-		desc.roughness = 0.36f;
-		desc.metallic = 0.85f;
+		desc.albedo_tint = rg_v4(0.13f, 0.135f, 0.14f, 1.0f);
+		desc.roughness = 0.45f;
+		desc.metallic = 0.6f;
 		desc.debug_name = "robot actuator";
 		break;
 	case RG_ROBOT_MAT_WEAPON:
