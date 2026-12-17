@@ -498,6 +498,105 @@ RG_TEST(mat_arena_budget_is_exact)
 		 needed - ((size_t)128u * 128u * 4u * 3u + 8192u));
 }
 
+RG_TEST(mat_organic_families_generate)
+{
+	struct {
+		rg_mat_family family;
+		float roughness_low;
+		float roughness_high;
+	} const specs[] = {
+		{ RG_MAT_HIDE, 0.35f, 0.75f },
+		{ RG_MAT_SKIN, 0.35f, 0.75f },
+		{ RG_MAT_RUBBER, 0.75f, 1.0f },
+		{ RG_MAT_CLOTH, 0.75f, 1.0f },
+	};
+	rg_arena arena;
+	size_t i;
+
+	prepare_arena(&arena);
+	for (i = 0; i < sizeof(specs) / sizeof(specs[0]); i++) {
+		rg_mat_desc desc;
+		rg_mat_maps maps;
+		size_t texel;
+		int failures_before = rg_tests.case_failures;
+
+		rg_mat_desc_default(specs[i].family, &desc);
+		desc.seed = 123u;
+		RG_CHECK(rg_mat_family_supported(specs[i].family));
+		RG_CHECK(rg_mat_generate(&desc, TEST_SIZE, &maps, &arena));
+		if (maps.albedo == NULL || maps.orm == NULL || maps.normal == NULL) {
+			continue;
+		}
+		for (texel = 0; texel < (size_t)maps.size * maps.size; texel++) {
+			RG_CHECK(maps.orm[texel * 4u] > 20u);
+			RG_CHECK(maps.orm[texel * 4u + 1u] > 0u);
+			RG_CHECK_INT(maps.orm[texel * 4u + 2u], 0);
+			if (rg_tests.case_failures > failures_before + 8) {
+				break;
+			}
+		}
+		RG_CHECK(maps.average_roughness >= specs[i].roughness_low);
+		RG_CHECK(maps.average_roughness <= specs[i].roughness_high);
+	}
+}
+
+RG_TEST(mat_supported_families_are_pairwise_distinct)
+{
+	rg_arena arena;
+	rg_mat_maps maps[RG_MAT_FAMILY_COUNT];
+	float albedo[RG_MAT_FAMILY_COUNT][3];
+	float roughness[RG_MAT_FAMILY_COUNT];
+	bool have[RG_MAT_FAMILY_COUNT];
+	uint32_t count = 0;
+	uint32_t i;
+	uint32_t j;
+
+	prepare_arena(&arena);
+	memset(have, 0, sizeof have);
+	for (i = 0; i < (uint32_t)RG_MAT_FAMILY_COUNT; i++) {
+		rg_mat_desc desc;
+
+		if (!rg_mat_family_supported((rg_mat_family)i)) {
+			continue;
+		}
+		rg_mat_desc_default((rg_mat_family)i, &desc);
+		desc.seed = 17u;
+		if (!rg_mat_generate(&desc, 128u, &maps[i], &arena)) {
+			RG_CHECK(false);
+			continue;
+		}
+		albedo[i][0] = maps[i].average_albedo.x;
+		albedo[i][1] = maps[i].average_albedo.y;
+		albedo[i][2] = maps[i].average_albedo.z;
+		roughness[i] = maps[i].average_roughness;
+		have[i] = true;
+		count++;
+	}
+	RG_CHECK(count >= 4u);
+	for (i = 0; i < (uint32_t)RG_MAT_FAMILY_COUNT; i++) {
+		for (j = i + 1u; j < (uint32_t)RG_MAT_FAMILY_COUNT; j++) {
+			float dc;
+			float dr;
+			float distance;
+
+			if (!have[i] || !have[j]) {
+				continue;
+			}
+			dc = sqrtf((albedo[i][0] - albedo[j][0]) * (albedo[i][0] - albedo[j][0]) +
+				   (albedo[i][1] - albedo[j][1]) * (albedo[i][1] - albedo[j][1]) +
+				   (albedo[i][2] - albedo[j][2]) * (albedo[i][2] - albedo[j][2]));
+			dr = fabsf(roughness[i] - roughness[j]);
+			distance = dc + dr * 0.5f;
+			if (distance < 0.06f) {
+				printf("families too close: %s vs %s = %.3f",
+				       rg_mat_family_name((rg_mat_family)i),
+				       rg_mat_family_name((rg_mat_family)j), (double)distance);
+			}
+			RG_CHECK(distance >= 0.06f);
+		}
+	}
+}
+
 RG_TEST(mat_unsupported_family_is_refused_not_blank)
 {
 	rg_arena arena;

@@ -59,7 +59,7 @@ static const mat_family_def g_family[RG_MAT_FAMILY_COUNT] = {
 	[RG_MAT_GUNMETAL] = { "gunmetal", { 0.27f, 0.28f, 0.30f }, { 0.44f, 0.45f, 0.47f }, 1.10f,
 			      0.45f, 0.42f, 1.0f, 0.0015f, 0.40f, 3.5f, 2u, 20u, 180u, false },
 	[RG_MAT_RUBBER] = { "rubber", { 0.055f, 0.055f, 0.057f }, { 0.12f, 0.12f, 0.12f }, 0.55f,
-			    0.10f, 0.88f, 0.0f, 0.0020f, 0.50f, 3.0f, 3u, 26u, 200u, true }},
+			    0.10f, 0.88f, 0.0f, 0.0020f, 0.50f, 3.0f, 3u, 26u, 200u, true },
 	[RG_MAT_GLASS] = { "glass", { 0.030f, 0.034f, 0.038f }, { 0.75f, 0.78f, 0.80f }, 1.60f,
 			   0.05f, 0.05f, 0.0f, 0.0002f, 0.85f, 1.5f, 1u, 6u, 90u, false },
 	[RG_MAT_PLASTIC] = { "plastic", { 0.16f, 0.17f, 0.19f }, { 0.30f, 0.31f, 0.33f }, 0.70f,
@@ -73,11 +73,11 @@ static const mat_family_def g_family[RG_MAT_FAMILY_COUNT] = {
 	[RG_MAT_ICE] = { "ice", { 0.62f, 0.74f, 0.80f }, { 0.86f, 0.92f, 0.96f }, 2.00f, 0.10f,
 			 0.14f, 0.0f, 0.004f, 0.55f, 2.5f, 2u, 16u, 180u, false },
 	[RG_MAT_HIDE] = { "hide", { 0.26f, 0.24f, 0.20f }, { 0.34f, 0.20f, 0.16f }, 1.10f, 0.20f,
-			  0.56f, 0.0f, 0.0045f, 0.45f, 3.0f, 3u, 14u, 150u, true }},
+			  0.56f, 0.0f, 0.0045f, 0.45f, 3.0f, 3u, 14u, 150u, true },
 	[RG_MAT_SKIN] = { "skin", { 0.62f, 0.47f, 0.39f }, { 0.52f, 0.34f, 0.29f }, 0.42f, 0.10f,
-			  0.52f, 0.0f, 0.0007f, 0.70f, 2.0f, 2u, 20u, 260u, true }},
+			  0.52f, 0.0f, 0.0007f, 0.70f, 2.0f, 2u, 20u, 260u, true },
 	[RG_MAT_CLOTH] = { "cloth", { 0.30f, 0.32f, 0.28f }, { 0.20f, 0.21f, 0.19f }, 0.40f, 0.10f,
-			   0.90f, 0.0f, 0.0014f, 0.55f, 2.5f, 3u, 30u, 240u, true }},
+			   0.90f, 0.0f, 0.0014f, 0.55f, 2.5f, 3u, 30u, 240u, true },
 };
 
 /* One texel of the pattern field. Roughness and metallic are bytes because the
@@ -421,12 +421,13 @@ static void mat_cloth_field(const mat_ctx *c, float u, float v, mat_texel *t)
 	float slub = mat_noise(c, u, v, c->def->macro_cycles * 2u, 2, 62u) * 0.5f + 0.5f;
 	float meso = c->bands.weight[RG_MAT_BAND_MESO];
 	float micro = c->bands.weight[RG_MAT_BAND_MICRO];
-	int32_t cell_u = (int32_t)floorf(u * (float)threads);
-	int32_t cell_v = (int32_t)floorf(v * (float)threads);
 	float warp = 0.5f + 0.5f * sinf(u * (float)threads * RG_TAU);
 	float weft = 0.5f + 0.5f * sinf(v * (float)threads * RG_TAU);
-	float on_top = ((cell_u + cell_v) & 1) == 0 ? warp : weft;
-	float under = ((cell_u + cell_v) & 1) == 0 ? weft : warp;
+	/* Warp and weft as a product rather than by parity: the crossing is where both
+	   are high, the gap where either is low, and the field stays continuous across
+	   every cell boundary, which is what keeps the weave seamless. */
+	float on_top = warp * weft;
+	float under = 0.5f * (warp + weft);
 
 	t->height = 0.45f + on_top * 0.30f * meso + under * 0.10f * meso +
 		    (fuzz - 0.5f) * 0.10f * c->detail * micro +
@@ -435,7 +436,7 @@ static void mat_cloth_field(const mat_ctx *c, float u, float v, mat_texel *t)
 	t->roughness = mat_byte(rg_clamp01(c->def->roughness - on_top * 0.06f +
 					   (fuzz - 0.5f) * 0.05f));
 	t->metallic = 0u;
-	t->cavity = mat_byte(rg_clamp01(0.55f + on_top * 0.45f - (1.0f - under) * 0.10f));
+	t->cavity = mat_byte(rg_clamp01(0.45f + on_top * 0.40f + under * 0.15f));
 	t->tone = mat_byte(rg_clamp01(on_top * 0.6f + slub * 0.4f));
 	t->wear = mat_byte(rg_clamp01(fuzz));
 	t->emissive = 0u;
@@ -525,12 +526,12 @@ static void mat_palette(const mat_ctx *c, const mat_texel *t, rg_vec3 *out_colou
 		/* Skin has no pattern, only a mottle and a flush: the tone runs between tint
 		   and accent, the creases carry more blood and the pores a little grey. */
 		colour = rg_v3_lerp(c->tint, c->accent, 0.55f * tone);
-		colour = rg_v3(color.x * (1.0f + 0.10f * wear), color.y * (1.0f - 0.04f * wear),
-			       color.z * (1.0f - 0.08f * wear));
+		colour = rg_v3(colour.x * (1.0f + 0.10f * wear), colour.y * (1.0f - 0.04f * wear),
+			       colour.z * (1.0f - 0.08f * wear));
 		colour = rg_v3_scale(colour, 0.94f + 0.06f * cavity);
 		break;
 	}
-	case RG_MAT_ROCK:
+	case RG_MAT_ROCK: {
 		/* Mineral: the strata tone runs between the dark and light ends of the tint,
 		 * dust film settles on exposed plates, and the seams stay dark. */
 		rg_vec3 dark = rg_v3_scale(c->tint, 0.55f);
