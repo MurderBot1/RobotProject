@@ -2,6 +2,8 @@
 
 #include "rg_alien_material.h"
 
+#include "rg_alien_skin.h"
+
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -105,24 +107,25 @@ static float lerp(float a, float b, float t)
 	return a + (b - a) * t;
 }
 
+static float smoothstep01(float v)
+{
+	float t = clamp01(v);
+
+	return t * t * (3.0f - 2.0f * t);
+}
+
 /* Height field shared by the albedo and the normal map, so the bumps the light
- * catches are the same cells the albedo darkens. */
+ * catches are the same cells the albedo darkens. The field itself lives in
+ * rg_alien_skin so its cell statistics can be tested without a device. */
 static float skin_height(const rg_alien_surface *surface, float u, float v, float *seam)
 {
-	float edge = 1.0f;
-	float fine_edge = 1.0f;
-	int32_t plates = 8;
-	int32_t scales = 26;
-	float plate = tile_cells(u, v, plates, surface->pattern_seed, &edge);
-	float scale = tile_cells(u, v, scales, surface->pattern_seed + 977u, &fine_edge);
-	float grain = tile_fbm(u, v, 32, 3, surface->pattern_seed + 51u);
-	float height = 0.55f * (1.0f - plate) + 0.30f * (1.0f - scale) + 0.15f * grain;
+	rg_alien_skin_sample sample;
 
+	rg_alien_skin_eval(surface, u, v, &sample);
 	if (seam) {
-		*seam = clamp01((1.0f - edge * 9.0f)) * 0.7f +
-			clamp01((1.0f - fine_edge * 6.0f)) * 0.3f;
+		*seam = sample.seam;
 	}
-	return height;
+	return sample.height;
 }
 
 static void skin_pixel(const rg_alien_surface *surface, float u, float v, uint8_t *albedo,
@@ -131,15 +134,18 @@ static void skin_pixel(const rg_alien_surface *surface, float u, float v, uint8_
 	float seam = 0.0f;
 	float height = skin_height(surface, u, v, &seam);
 	float mottle = tile_fbm(u, v, 8, 4, surface->pattern_seed + 13u);
-	float shell = clamp01(0.35f + height * 0.9f - seam * 0.5f);
+	float shell = smoothstep01(0.30f + height * 0.9f - seam * 0.55f);
 	float tone = 0.95f + mottle * 0.55f;
 
 	/* Skin on the flanks, shell colour on the raised plates, accent in the seams
 	 * so the glow the genome asks for appears along the joins rather than as a
 	 * wash over the whole animal. */
-	float r = lerp(surface->skin_albedo.x, surface->shell_albedo.x, shell);
-	float g = lerp(surface->skin_albedo.y, surface->shell_albedo.y, shell);
-	float b = lerp(surface->skin_albedo.z, surface->shell_albedo.z, shell);
+	/* The shell tint pulls the skin towards it, it does not replace it: two
+	 * colours meeting at every cell border is the quilt of loose tiles. */
+	float tint = shell * 0.45f;
+	float r = lerp(surface->skin_albedo.x, surface->shell_albedo.x, tint);
+	float g = lerp(surface->skin_albedo.y, surface->shell_albedo.y, tint);
+	float b = lerp(surface->skin_albedo.z, surface->shell_albedo.z, tint);
 	float accent = clamp01(surface->glow) * seam * 0.55f;
 	float darken = 1.0f - seam * 0.22f;
 
@@ -164,9 +170,9 @@ static void normal_pixel(const rg_alien_surface *surface, float u, float v, floa
 	float height = skin_height(surface, u, v, &seam);
 	float height_u = skin_height(surface, u + step, v, &seam);
 	float height_v = skin_height(surface, u, v + step, &seam);
-	float strength = 2.4f;
-	rg_vec3 tangent = rg_v3(1.0f, 0.0f, (height - height_u) * strength * 32.0f);
-	rg_vec3 bitangent = rg_v3(0.0f, 1.0f, (height - height_v) * strength * 32.0f);
+	float strength = 0.85f;
+	rg_vec3 tangent = rg_v3(1.0f, 0.0f, (height - height_u) * strength * 14.0f);
+	rg_vec3 bitangent = rg_v3(0.0f, 1.0f, (height - height_v) * strength * 14.0f);
 	rg_vec3 n = rg_v3_normalize(rg_v3_cross(tangent, bitangent));
 
 	if (n.z < 0.0f) {
