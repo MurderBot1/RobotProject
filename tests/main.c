@@ -57,6 +57,14 @@ int main(void)
 	RG_RUN(test_planet_sun_and_sky);
 	RG_RUN(test_planet_weather_is_deterministic);
 	RG_RUN(test_planet_sample_cost);
+	RG_RUN(test_synth_oscillators);
+	RG_RUN(test_synth_envelope);
+	RG_RUN(test_mixer_sum);
+	RG_RUN(test_mixer_limiter);
+	RG_RUN(test_mixer_pan);
+	RG_RUN(test_mixer_distance);
+	RG_RUN(test_mixer_doppler);
+	RG_RUN(test_mixer_voice_lifetime);
 	printf("tests: %d checks, %d failures\n", rg_tests.checks, rg_tests.failures);
 	return rg_tests.failures == 0 ? 0 : 1;
 }

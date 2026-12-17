@@ -53,4 +53,13 @@ void test_planet_sun_and_sky(void);
 void test_planet_weather_is_deterministic(void);
 void test_planet_sample_cost(void);
 
+void test_synth_oscillators(void);
+void test_synth_envelope(void);
+void test_mixer_sum(void);
+void test_mixer_limiter(void);
+void test_mixer_pan(void);
+void test_mixer_distance(void);
+void test_mixer_doppler(void);
+void test_mixer_voice_lifetime(void);
+
 #endif
