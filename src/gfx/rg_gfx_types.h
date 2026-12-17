@@ -96,7 +96,12 @@ typedef enum {
 	RG_PRIMITIVE_CYLINDER,
 	RG_PRIMITIVE_CONE,
 	RG_PRIMITIVE_PLANE,
-	RG_PRIMITIVE_TORUS
+	RG_PRIMITIVE_TORUS,
+	/* A box with its twelve edges and eight corners cut back, so every silhouette
+	   edge carries a highlight. `radius` is the half-extent in x/z, `height` the
+	   full extent in y, and the bevel is a fixed small fraction of the smallest
+	   half-extent unless `rings` is set, which overrides it in thousandths. */
+	RG_PRIMITIVE_BEVEL_BOX
 } rg_primitive_kind;
 
 typedef struct {

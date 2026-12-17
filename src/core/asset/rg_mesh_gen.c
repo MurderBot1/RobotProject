@@ -123,6 +123,143 @@ static void builder_quad(rg_mesh_builder *builder, uint32_t a, uint32_t b, uint3
 	builder_triangle(builder, a, c, d);
 }
 
+/* --- bevelled box ---
+ *
+ * A box with its twelve edges and eight corners cut back: six inset faces, twelve
+ * chamfer strips at 45 degrees and eight corner triangles, 96 vertices and 44
+ * triangles. Flat-shaded per facet, so the chamfer catches a highlight along every
+ * silhouette edge instead of the surface ending in a hairline. This is the primitive
+ * that stops hard-surface boxes reading as primitives, so it lives here for the drone,
+ * the rover and the robot alike rather than in any one of them.
+ */
+
+#define RG_BEVEL_VERTS (6u * 4u + 12u * 4u + 8u * 3u)
+#define RG_BEVEL_INDICES (6u * 6u + 12u * 6u + 8u * 3u)
+
+static rg_vec3 bevel_axis(int axis, float sign)
+{
+	return rg_v3(axis == 0 ? sign : 0.0f, axis == 1 ? sign : 0.0f,
+		     axis == 2 ? sign : 0.0f);
+}
+
+/* Emits a quad facing `normal`, centred at `centre`, spanning +/-half_u along u and
+ * +/-half_v along v, where v is derived so that u cross v is the normal: that keeps the
+ * winding outward for every face, strip and corner without a per-case table. */
+static void bevel_quad(rg_mesh_builder *builder, rg_vec3 normal, rg_vec3 u, rg_vec3 centre,
+		       float half_u, float half_v)
+{
+	rg_vec3 v = rg_v3_normalize(rg_v3_cross(normal, u));
+	rg_vec3 du = rg_v3_scale(u, half_u);
+	rg_vec3 dv = rg_v3_scale(v, half_v);
+	uint32_t a;
+	uint32_t b;
+	uint32_t c;
+	uint32_t d;
+
+	a = builder_vertex(builder, rg_v3_sub(rg_v3_sub(centre, du), dv), normal, rg_v2(0.0f, 0.0f));
+	b = builder_vertex(builder, rg_v3_add(rg_v3_sub(centre, dv), du), normal, rg_v2(1.0f, 0.0f));
+	c = builder_vertex(builder, rg_v3_add(rg_v3_add(centre, du), dv), normal, rg_v2(1.0f, 1.0f));
+	d = builder_vertex(builder, rg_v3_sub(rg_v3_add(centre, dv), du), normal, rg_v2(0.0f, 1.0f));
+	builder_quad(builder, a, b, c, d);
+}
+
+static void bevel_triangle(rg_mesh_builder *builder, rg_vec3 normal, rg_vec3 p0, rg_vec3 p1,
+			   rg_vec3 p2)
+{
+	rg_vec3 face_normal = rg_v3_cross(rg_v3_sub(p1, p0), rg_v3_sub(p2, p0));
+	uint32_t a;
+	uint32_t b;
+	uint32_t c;
+
+	if (rg_v3_dot(face_normal, normal) < 0.0f) {
+		rg_vec3 swap = p1;
+
+		p1 = p2;
+		p2 = swap;
+	}
+	a = builder_vertex(builder, p0, normal, rg_v2(0.0f, 0.0f));
+	b = builder_vertex(builder, p1, normal, rg_v2(1.0f, 0.0f));
+	c = builder_vertex(builder, p2, normal, rg_v2(0.5f, 1.0f));
+	builder_triangle(builder, a, b, c);
+}
+
+static void generate_bevel_box(rg_mesh_builder *builder, float half_x, float half_y,
+			       float half_z, float bevel)
+{
+	float h[3];
+	float a[3];
+	float smallest;
+	int i;
+	int j;
+	int axis;
+
+	h[0] = half_x > 1e-5f ? half_x : 1e-5f;
+	h[1] = half_y > 1e-5f ? half_y : 1e-5f;
+	h[2] = half_z > 1e-5f ? half_z : 1e-5f;
+	smallest = h[0] < h[1] ? (h[0] < h[2] ? h[0] : h[2]) : (h[1] < h[2] ? h[1] : h[2]);
+	if (!(bevel > 0.0f)) {
+		bevel = smallest * 0.06f;
+	}
+	if (bevel > smallest * 0.45f) {
+		bevel = smallest * 0.45f;
+	}
+	for (axis = 0; axis < 3; ++axis) {
+		a[axis] = h[axis] - bevel;
+	}
+
+	/* Six inset faces. */
+	for (axis = 0; axis < 3; ++axis) {
+		int sign;
+
+		for (sign = -1; sign <= 1; sign += 2) {
+			rg_vec3 normal = bevel_axis(axis, (float)sign);
+			rg_vec3 u = bevel_axis((axis + 1) % 3, 1.0f);
+			rg_vec3 centre = rg_v3_scale(normal, h[axis]);
+
+			bevel_quad(builder, normal, u, centre, a[(axis + 1) % 3],
+				   a[(axis + 2) % 3]);
+		}
+	}
+
+	/* Twelve chamfer strips, one per edge, at 45 degrees between the two faces. */
+	for (i = 0; i < 3; ++i) {
+		for (j = i + 1; j < 3; ++j) {
+			int k = 3 - i - j;
+			int si;
+
+			for (si = -1; si <= 1; si += 2) {
+				int sj;
+
+				for (sj = -1; sj <= 1; sj += 2) {
+					rg_vec3 normal = rg_v3_normalize(
+						rg_v3_add(bevel_axis(i, (float)si),
+							  bevel_axis(j, (float)sj)));
+					rg_vec3 u = bevel_axis(k, 1.0f);
+					rg_vec3 centre = bevel_axis(i, (float)si * (h[i] + a[i]) * 0.5f);
+					centre = rg_v3_add(
+						centre,
+						bevel_axis(j, (float)sj * (h[j] + a[j]) * 0.5f));
+					bevel_quad(builder, normal, u, centre, a[k],
+						   bevel * 0.70710678f);
+				}
+			}
+		}
+	}
+
+	/* Eight corner triangles, spanning the three inset faces that meet there. */
+	for (i = 0; i < 8; ++i) {
+		float sx = (i & 1) ? 1.0f : -1.0f;
+		float sy = (i & 2) ? 1.0f : -1.0f;
+		float sz = (i & 4) ? 1.0f : -1.0f;
+		rg_vec3 normal = rg_v3_normalize(rg_v3(sx, sy, sz));
+		rg_vec3 p0 = rg_v3(sx * h[0], sy * a[1], sz * a[2]);
+		rg_vec3 p1 = rg_v3(sx * a[0], sy * h[1], sz * a[2]);
+		rg_vec3 p2 = rg_v3(sx * a[0], sy * a[1], sz * h[2]);
+
+		bevel_triangle(builder, normal, p0, p1, p2);
+	}
+}
+
 static void builder_finish(rg_mesh_builder *builder)
 {
 	rg_mesh_data *mesh = builder->mesh;
@@ -588,6 +725,11 @@ bool rg_mesh_generate_primitive(const rg_primitive_desc *desc, rg_mesh_data *out
 		index_capacity = 36;
 		break;
 	}
+	case RG_PRIMITIVE_BEVEL_BOX: {
+		vertex_capacity = RG_BEVEL_VERTS;
+		index_capacity = RG_BEVEL_INDICES;
+		break;
+	}
 	case RG_PRIMITIVE_SPHERE: {
 		uint32_t triangles = 20u;
 		uint32_t level;
@@ -641,6 +783,14 @@ bool rg_mesh_generate_primitive(const rg_primitive_desc *desc, rg_mesh_data *out
 		generate_cube(&builder, radius, positive_or(desc->height, radius * 2.0f) * 0.5f,
 			      radius);
 		break;
+	case RG_PRIMITIVE_BEVEL_BOX: {
+		float bevel = desc->rings ? (float)desc->rings * 0.001f : 0.0f;
+
+		generate_bevel_box(&builder, radius,
+				   positive_or(desc->height, radius * 2.0f) * 0.5f, radius,
+				   bevel);
+		break;
+	}
 	case RG_PRIMITIVE_SPHERE:
 		generate_icosphere(&builder, radius, subdiv);
 		break;
