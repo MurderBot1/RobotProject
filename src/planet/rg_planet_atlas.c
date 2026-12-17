@@ -1,35 +1,10 @@
 #include "rg_planet_atlas.h"
+#include "rg_planet_material.h"
 
 #include <math.h>
 #include <string.h>
 
 /* Albedo ------------------------------------------------------------------ */
-
-static rg_vec3 biome_colour(const rg_planet_def *def, rg_planet_biome biome)
-{
-	const rg_planet_palette *palette = &def->palette;
-
-	switch (biome) {
-	case RG_BIOME_REGOLITH:
-		return rg_v3_lerp(palette->rock_light, palette->soil, 0.55f);
-	case RG_BIOME_DUST:
-		return rg_v3_lerp(palette->dust, palette->soil, 0.35f);
-	case RG_BIOME_SALT:
-		return palette->salt;
-	case RG_BIOME_BASALT:
-		return palette->rock_deep;
-	case RG_BIOME_MOSS:
-		return rg_v3_lerp(palette->soil, palette->flora_b, 0.45f);
-	case RG_BIOME_FUNGAL:
-		return palette->flora_a;
-	case RG_BIOME_CRYSTAL:
-		return rg_v3_lerp(palette->rock_light, palette->flora_b, 0.40f);
-	case RG_BIOME_ICE:
-		return palette->ice;
-	default:
-		return palette->soil;
-	}
-}
 
 void rg_planet_albedo(const rg_planet_def *def, const rg_planet_sample *sample, float x, float z,
 		      rg_vec3 *out)
@@ -49,7 +24,7 @@ void rg_planet_albedo(const rg_planet_def *def, const rg_planet_sample *sample, 
 		if (weight <= 0.0f) {
 			continue;
 		}
-		ground = rg_v3_add(ground, rg_v3_scale(biome_colour(def, (rg_planet_biome)i), weight));
+		ground = rg_v3_add(ground, rg_v3_scale(rg_planet_biome_colour(def, (rg_planet_biome)i), weight));
 		weight_sum += weight;
 	}
 	if (weight_sum > 1.0e-5f) {
