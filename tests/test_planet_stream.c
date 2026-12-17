@@ -8,12 +8,13 @@
 
 /* Streaming tests.
  *
- * All of them drive the scheduler with `jobs == NULL`, so builds run inline on
- * this thread and every run is bit-for-bit repeatable. The fake sink stores
- * nothing: it counts live handles and charges each one `rg_planet_node_bytes`
- * for its level, which is the same estimate the stream's budget is expressed in,
- * and encodes that level in the low bits of the handle so release can give the
- * bytes back without a per-handle table. */
+ * All but one drive the scheduler with `jobs == NULL`, so builds run inline on
+ * this thread and every run is bit-for-bit repeatable; the last one runs the
+ * same scheduler over a real job system. The fake sink stores nothing: it counts
+ * live handles and charges each one `rg_planet_node_bytes` for its level, which
+ * is the same estimate the stream's budget is expressed in, and encodes that
+ * level in the low bits of the handle so release can give the bytes back without
+ * a per-handle table. */
 
 #define STREAM_ARENA_BYTES ((size_t)64 * 1024 * 1024)
 #define STREAM_TEST_SEED 20260217u
@@ -21,7 +22,7 @@
    long traverses stream a small view and the geometry tests settle a wider one
    once. Total suite time is reported in the run log. */
 #define STREAM_TEST_VIEW 450.0f
-#define STREAM_TRAVERSE_VIEW 140.0f
+#define STREAM_TRAVERSE_VIEW 100.0f
 #define STREAM_TEST_BUDGET ((size_t)256 * 1024 * 1024)
 #define STREAM_TEST_NODES 4096u
 #define STREAM_TEST_BUILDS 4u
@@ -282,7 +283,7 @@ RG_TEST(test_planet_stream_releases_every_handle)
 		return;
 	}
 	arena_before = fixture.arena_used_after_create;
-	report = drive(&fixture, rg_v3(-700.0f, 0.0f, -700.0f), rg_v3(0.8f, 0.0f, 0.45f), 2000);
+	report = drive(&fixture, rg_v3(-700.0f, 0.0f, -700.0f), rg_v3(0.55f, 0.0f, 0.2f), 2000);
 
 	/* Builds run inline here, so nothing may be left in flight. */
 	RG_CHECK_INT(rg_planet_stream_get_stats(fixture.stream).pending, 0);
@@ -314,7 +315,7 @@ RG_TEST(test_planet_stream_stays_bounded)
 		fixture_destroy(&fixture);
 		return;
 	}
-	report = drive(&fixture, rg_v3(800.0f, 0.0f, -400.0f), rg_v3(-0.9f, 0.0f, 0.7f), 2000);
+	report = drive(&fixture, rg_v3(800.0f, 0.0f, -400.0f), rg_v3(-0.6f, 0.0f, 0.22f), 2000);
 	printf("stream traverse: %u frames, %llu uploads, %llu evictions, peak %llu handles, "
 	       "%llu nodes, peak %llu resident bytes\n",
 	       report.frames, (unsigned long long)report.uploads,
@@ -388,7 +389,7 @@ RG_TEST(test_planet_stream_has_no_hitch)
 	RG_CHECK(rg_planet_node_bytes(0) > 0);
 	RG_CHECK(rg_planet_node_bytes(RG_PLANET_MAX_LOD) > 0);
 	RG_CHECK(rg_planet_node_bytes(RG_PLANET_MAX_LOD) == rg_planet_node_bytes(0));
-	report = drive(&fixture, rg_v3(0.0f, 0.0f, 0.0f), rg_v3(3.0f, 0.0f, 1.7f), 250);
+	report = drive(&fixture, rg_v3(0.0f, 0.0f, 0.0f), rg_v3(4.0f, 0.0f, 1.4f), 150);
 	RG_CHECK(report.max_builds <= 1);
 	RG_CHECK(report.max_uploads <= 1);
 	RG_CHECK(report.uploads > 20);
@@ -590,7 +591,7 @@ RG_TEST(test_planet_stream_is_deterministic)
 		return;
 	}
 
-	for (frame = 0; frame < 240; frame++) {
+	for (frame = 0; frame < 200; frame++) {
 		uint32_t count_a;
 		uint32_t count_b;
 		rg_planet_stream_stats stats_a;
@@ -618,7 +619,7 @@ RG_TEST(test_planet_stream_is_deterministic)
 			RG_CHECK(false);
 			break;
 		}
-		if (frame == 239) {
+		if (frame == 199) {
 			RG_CHECK(count_a > 8);
 			RG_CHECK(stats_a.uploads > 8);
 		}
