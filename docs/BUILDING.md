@@ -219,3 +219,31 @@ Command-line flags, useful for testing the updater without a window:
 
 The check also runs on a background thread in normal windowed mode, so a slow
 network never stalls the game loop.
+
+## Rendering a frame without taking the screen
+
+Every visual check goes through the offscreen capture mode. It renders real
+frames through the full pipeline - same passes, MSAA, shadows, tonemapping -
+into a window that is created hidden (`WS_POPUP | WS_EX_NOACTIVATE |
+WS_EX_TOOLWINDOW`), is never shown, has no taskbar entry and never takes focus,
+then writes a PNG and exits.
+
+```
+bin/Release/RobotGame.exe --capture <path.png> [--size 2560x1440] [--frames N] [--scene <name>]
+```
+
+- `--capture <path.png>` writes one frame to that exact file. A path that is a
+  directory instead writes the whole showcase set as `<dir>/scene-NN-name.png`.
+- `--size WxH` defaults to 960x540 for the interactive window and to 2560x1440
+  for the showcase set; pass it explicitly for anything you intend to judge.
+- `--frames N` is how many frames the scene settles for before the shot is taken
+  (minimum 8, default 40). Raise it if a scene needs longer to finish generating.
+- `--scene <name>` picks one of the showcase scenes by name; an unknown name logs
+  and falls back to the first. Run with `--capture <dir>` to write them all.
+
+Useful with it: `--no-sound`, `--no-update`, and `--passes=<bitmask>` to isolate
+a pass (bit 0 shadows, 1 depth prepass, 2 light cull, 3 SSAO, 4 opaque, 5 sky,
+6 transparent, 7 bloom, 8 tonemap, 9 UI; 1023 is everything).
+
+Never run the interactive window to grab a screenshot: it takes the screen from
+whoever is using the machine.
