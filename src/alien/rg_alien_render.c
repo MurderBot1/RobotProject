@@ -3,6 +3,8 @@
 
 #include "rg_alien_render.h"
 
+#include "rg_alien_material.h"
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -29,6 +31,7 @@ struct rg_alien_render {
 	rg_alien_instance instances[RG_ALIEN_RENDER_MAX_INSTANCES];
 	rg_mesh meshes[RG_ALIEN_SPECIES_COUNT][RG_ALIEN_MORPH_VARIANTS];
 	rg_material materials[RG_ALIEN_SPECIES_COUNT];
+	rg_alien_maps maps[RG_ALIEN_SPECIES_COUNT];
 	/* The generated meshes live in the caller's arena; the descriptor structs are
 	 * kept here so the pointers into that arena stay valid. */
 	rg_alien_mesh sources[RG_ALIEN_SPECIES_COUNT][RG_ALIEN_MORPH_VARIANTS];
@@ -67,18 +70,26 @@ rg_alien_render *rg_alien_render_create(rg_gfx *gfx, rg_arena *arena, uint32_t c
 		rg_alien_surface_from_genome(&genome, &surface);
 		render->surfaces[species] = surface;
 
+		/* Generated skin maps, not a tinted white texture: that is what made every
+		 * creature read as pale clay and then, once lit, as chrome. */
+		if (!rg_alien_maps_build(gfx, &surface, 512u, &render->maps[species])) {
+			render->maps[species].albedo = white;
+			render->maps[species].normal = flat_normal;
+			render->maps[species].orm = white;
+		}
 		memset(&desc, 0, sizeof(desc));
 		desc.shader = RG_SHADER_STANDARD;
-		desc.albedo = white;
-		desc.normal = flat_normal;
-		desc.orm = white;
-		desc.albedo_tint = rg_v4(surface.skin_albedo.x, surface.skin_albedo.y,
-					 surface.skin_albedo.z, 1.0f);
-		desc.uv_scale = rg_v2(1.0f, 1.0f);
-		desc.roughness = surface.roughness;
-		desc.metallic = surface.metallic;
-		desc.normal_strength = 1.0f;
-		desc.emissive = surface.glow * 0.25f;
+		desc.albedo = render->maps[species].albedo;
+		desc.normal = render->maps[species].normal;
+		desc.orm = render->maps[species].orm;
+		desc.albedo_tint = rg_v4(1.0f, 1.0f, 1.0f, 1.0f);
+		desc.uv_scale = rg_v2(2.0f, 2.0f);
+		/* Hide, not metal. The genome's roughness and metallic are hints for the
+		 * ORM map; passing them straight through made the creatures chrome. */
+		desc.roughness = 0.75f;
+		desc.metallic = surface.metallic * 0.2f;
+		desc.normal_strength = 1.1f;
+		desc.emissive = surface.glow * 0.12f;
 		desc.opacity = 1.0f;
 		desc.casts_shadow = 1u;
 		desc.receives_shadow = 1u;
@@ -133,6 +144,7 @@ void rg_alien_render_destroy(rg_gfx *gfx, rg_alien_render *render)
 		if (render->materials[species] != RG_MATERIAL_NONE) {
 			rg_gfx_material_destroy(gfx, render->materials[species]);
 		}
+		rg_alien_maps_destroy(gfx, &render->maps[species]);
 	}
 	free(render);
 }
