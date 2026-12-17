@@ -52,7 +52,7 @@ rg_drone_config rg_drone_config_default(void)
 	c.scanner_mass = 1.1f;
 	c.turret_mass = 2.4f;
 	c.scanner_mount = rg_v3(0.0f, 0.135f, -0.06f);
-	c.turret_mount = rg_v3(0.0f, -0.145f, 0.05f);
+	c.turret_mount = rg_v3(0.0f, -0.165f, 0.045f);
 
 	/* 0.40 m out on both axes: the moment arm for the mixer, and far enough out that
 	   a 0.15 m blade clears the hull corner instead of sweeping through it. */
