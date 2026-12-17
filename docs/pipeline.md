@@ -80,7 +80,12 @@ merged pull request:
   merge can never publish two releases;
 - only the commit `main` points at is marked `--latest`; an older commit still
   ships, so no merge goes without a build, but it cannot displace the newest one
-  in the updater's view.
+  in the updater's view;
+- during a burst of merges, an intermediate commit can share its release with
+  its successor: the release runs are serialised, so a run still waiting is
+  replaced. Its code is inside the release that follows, and `latest` always
+  tracks `main` once the burst settles — a missing tag is a fold, not a lost
+  merge.
 
 ## Working in a branch
 
