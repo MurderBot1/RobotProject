@@ -59,6 +59,7 @@ local include_paths = {
 	"src/input",
 	"src/view",
 	"src/phys",
+	"src/planet",
 	"src/win32",
 	"build/generated",
 }
@@ -101,7 +102,7 @@ workspace "RobotGame"
 
 project "rgcore"
 	kind "StaticLib"
-	files { "src/core/**.c", "src/core/**.h", "src/scene/rg_scene.c", "src/scene/rg_scene.h", "src/input/rg_input.c", "src/input/rg_input.h", "src/view/rg_view.c", "src/view/rg_view.h", "src/gfx/rg_gfx_math.c", "src/gfx/rg_gfx_math.h" }
+	files { "src/core/**.c", "src/core/**.h", "src/scene/rg_scene.c", "src/scene/rg_scene.h", "src/input/rg_input.c", "src/input/rg_input.h", "src/view/rg_view.c", "src/view/rg_view.h", "src/gfx/rg_gfx_math.c", "src/gfx/rg_gfx_math.h", "src/planet/**.c", "src/planet/**.h" }
 	includedirs(include_paths)
 	warnings "Extra"
 	buildoptions { "-Wshadow" }
