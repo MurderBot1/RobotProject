@@ -606,21 +606,36 @@ static void emit_head(mesh_builder *builder, const rg_alien_genome *genome,
 		      const rg_alien_skeleton *skeleton, const rg_vec3 *rest)
 {
 	rg_vec3 head = rest[skeleton->head_joint];
+	rg_vec3 neck = rest[skeleton->head_joint > skeleton->root_joint
+				     ? (uint32_t)skeleton->head_joint - 1u
+				     : (uint32_t)skeleton->root_joint];
 	float radius = skeleton->joints[skeleton->head_joint].radius;
+	float neck_radius = skeleton->joints[skeleton->head_joint > skeleton->root_joint
+						  ? (uint32_t)skeleton->head_joint - 1u
+						  : (uint32_t)skeleton->root_joint].radius;
 	rg_alien_skin skin = skin_one(skeleton->head_joint);
-	mesh_section sections[7];
-	const float profile[7] = { 0.42f, 0.78f, 0.98f, 1.0f, 0.86f, 0.58f, 0.22f };
-	float length = radius * 2.6f;
+	mesh_section sections[8];
+	/* The first ring sits back inside the neck, at the neck's own radius: a skull
+	 * that starts exactly at the head joint leaves a ring-shaped seam. */
+	const float profile[8] = { 1.02f, 0.86f, 0.92f, 1.0f, 1.0f, 0.86f, 0.58f, 0.22f };
+	/* A slitherer's head has to stand out from a body of the same radius, so it
+	 * is given a longer skull than a legged species needs. */
+	float length = radius *
+		       (genome->locomotion == RG_ALIEN_LOCOMOTION_SLITHER ? 4.4f : 2.6f);
 
-	for (uint32_t i = 0; i < 7; i++) {
-		float t = (float)i / 6.0f;
+	for (uint32_t i = 0; i < 8; i++) {
+		float t = (float)i / 7.0f;
+		float skull = rg_clamp01((t - 0.14f) / 0.86f);
+		rg_vec3 start = rg_v3(neck.x, neck.y, neck.z);
+		float start_radius = neck_radius * 1.02f;
+		rg_vec3 centre = rg_v3(head.x, head.y + radius * 0.10f * sinf(skull * RG_PI),
+				      head.z - length * skull + radius * 0.9f);
+
 		memset(&sections[i], 0, sizeof(sections[i]));
-		sections[i].centre =
-			rg_v3(head.x, head.y + radius * 0.10f * sinf(t * RG_PI),
-			      head.z - length * t + radius * 0.9f);
+		sections[i].centre = rg_v3_lerp(start, centre, rg_clamp01(t / 0.14f));
 		sections[i].side = rg_v3(1.0f, 0.0f, 0.0f);
 		sections[i].up = rg_v3(0.0f, 1.0f, 0.0f);
-		sections[i].rx = radius * profile[i];
+		sections[i].rx = rg_lerp_f(start_radius, radius * profile[i], rg_clamp01(t / 0.14f));
 		sections[i].ry = radius * profile[i] * 0.86f;
 		if (genome->species == RG_ALIEN_SPECIES_TITAN) {
 			sections[i].plate = 0.10f;
@@ -631,7 +646,7 @@ static void emit_head(mesh_builder *builder, const rg_alien_genome *genome,
 		sections[i].u_base = 0.26f;
 		sections[i].v = t * 0.2f;
 	}
-	emit_tube(builder, sections, 7, true, true);
+	emit_tube(builder, sections, 8, true, true);
 
 	{
 		rg_vec3 jaw = rest[skeleton->jaw_joint];
@@ -656,28 +671,23 @@ static void emit_head(mesh_builder *builder, const rg_alien_genome *genome,
 	}
 
 	/* Eyes sit in the accent uv region, so the surface shader glows them. Seated
-	 * on the brow section's actual ellipse: the loft offsets its sections along
-	 * z, so an eye placed off the raw param floats clear of the nose. */
+	 * on the skull's own lofted section, which is the only way to be sure the
+	 * sphere sits in the brow instead of on the crown or off the nose. */
 	{
-		float eye_radius = radius * 0.115f;
-		const float brow_t = 0.32f;
-		float brow_z = head.z - length * brow_t + radius * 0.9f;
-		float brow_y = head.y + radius * 0.10f * sinf(brow_t * RG_PI);
-		float brow_rx = radius * 0.90f;
-		float brow_ry = brow_rx * 0.86f;
+		const mesh_section *brow = &sections[5];
+		float eye_radius = radius * 0.22f;
 
 		for (uint32_t eye = 0; eye < genome->eyes; eye++) {
 			float lane = genome->eyes == 1
 					     ? 0.0f
 					     : ((float)eye / (float)(genome->eyes - 1)) * 2.0f - 1.0f;
-			float angle = (0.72f + fabsf(lane) * 0.18f) * RG_PI * 0.5f;
-			float side = lane == 0.0f ? 1.0f : (lane < 0.0f ? -1.0f : 1.0f);
-			float out_x = side * brow_rx * cosf(angle);
-			float out_y = brow_ry * sinf(angle) + lane * brow_ry * 0.16f;
-			/* Pull the centre just inside the surface so most of the sphere is
-			 * embedded and only a lit dome shows. */
-			rg_vec3 centre = rg_v3(head.x + out_x * 0.82f, brow_y + out_y * 0.82f,
-					       brow_z - fabsf(lane) * radius * 0.10f);
+			float side = lane <= 0.0f ? -1.0f : 1.0f;
+			float height = 0.34f + fabsf(lane) * 0.10f;
+			float across = sqrtf(rg_clamp01(1.0f - height * height));
+			rg_vec3 centre = rg_v3_add(
+				brow->centre,
+				rg_v3_add(rg_v3_scale(brow->side, side * across * brow->rx * 0.96f),
+					  rg_v3_scale(brow->up, height * brow->ry * 0.96f)));
 
 			emit_sphere(builder, centre, eye_radius, skin_one(skeleton->head_joint),
 				    0.80f);
@@ -750,8 +760,9 @@ static void emit_body(mesh_builder *builder, const rg_alien_genome *genome,
 }
 
 /* One limb: upper, lower, foot as a tapered tube with a claw. */
-static void emit_limb(mesh_builder *builder, const rg_alien_skeleton *skeleton,
-		      const rg_alien_limb *limb, const rg_vec3 *rest)
+static void emit_limb(mesh_builder *builder, const rg_alien_genome *genome,
+		      const rg_alien_skeleton *skeleton, const rg_alien_limb *limb,
+		      const rg_vec3 *rest)
 {
 	rg_vec3 path[3] = { rest[limb->upper], rest[limb->lower], rest[limb->tip] };
 	mesh_section sections[12];
@@ -783,11 +794,36 @@ static void emit_limb(mesh_builder *builder, const rg_alien_skeleton *skeleton,
 	}
 	emit_tube(builder, sections, count, true, true);
 
+	/* A foot: a flattened pad at the end of the limb with toes fanning forward,
+	 * so a leg does not end in a bare nub. Walkers get toes, the rest a claw. */
 	{
-		rg_vec3 forward = rg_v3_normalize(rg_v3_sub(path[2], path[1]));
-		rg_vec3 claw = rg_v3_add(path[2], rg_v3_scale(forward, radius * 0.2f));
-		emit_cone(builder, claw, rg_v3(-0.5f, -0.35f, -0.8f), radius * 0.55f, radius * 2.2f,
-			  skin_one(limb->tip), 0.55f);
+		rg_vec3 down = rg_v3(0.0f, -1.0f, 0.0f);
+		rg_vec3 along = rg_v3_sub(path[2], path[1]);
+		rg_vec3 toe_dir;
+		float pad = radius * 0.62f;
+
+		if (rg_v3_length_sq(along) < 1e-6f) {
+			along = rg_v3(0.0f, 0.0f, 1.0f);
+		}
+		toe_dir = rg_v3_normalize(along);
+		emit_sphere(builder, rg_v3_add(path[2], rg_v3_scale(down, pad * 0.15f)),
+			    pad, skin_one(limb->tip), 0.55f);
+		if (genome->locomotion == RG_ALIEN_LOCOMOTION_WALK) {
+			for (uint32_t toe = 0; toe < 3; toe++) {
+				float spread = ((float)toe - 1.0f) * 0.45f;
+				rg_vec3 dir = rg_v3_normalize(rg_v3_add(toe_dir,
+									rg_v3(spread, -0.45f, 0.0f)));
+
+				emit_cone(builder, rg_v3_add(path[2], rg_v3_scale(down, pad * 0.2f)),
+					  dir, radius * 0.20f, radius * 1.15f,
+					  skin_one(limb->tip), 0.55f);
+			}
+		} else {
+			rg_vec3 claw = rg_v3_normalize(rg_v3_add(toe_dir, rg_v3(0.0f, -0.5f, 0.0f)));
+
+			emit_cone(builder, rg_v3_add(path[2], rg_v3_scale(down, pad * 0.2f)), claw,
+				  radius * 0.40f, radius * 1.5f, skin_one(limb->tip), 0.55f);
+		}
 	}
 }
 
@@ -800,14 +836,16 @@ static void emit_spines(mesh_builder *builder, const rg_alien_genome *genome,
 	for (uint32_t i = 0; i < genome->spines; i++) {
 		float t = (float)(i + 1) / (float)(genome->spines + 1u);
 		uint32_t spine_index =
-			(uint32_t)(t * (float)skeleton->spine_count);
+			1u + (uint32_t)(t * (float)(skeleton->spine_count - 1u));
 		uint32_t joint = skeleton->root_joint + spine_index;
 		rg_vec3 centre = rest[joint];
 		float height = radius * rg_lerp_f(1.5f, 0.7f, t);
 
-		centre = rg_v3_add(centre, rg_v3(0.0f, radius * 0.70f, 0.0f));
-		emit_cone(builder, centre, rg_v3(0.0f, 0.86f, 0.50f), radius * 0.30f,
-			  height * 0.85f, skin_one((uint16_t)joint), 0.6f);
+		/* Base sunk into the hull so the cone grows out of the back rather than
+		 * sitting on it like a hat. */
+		centre = rg_v3_add(centre, rg_v3(0.0f, radius * 0.42f, 0.0f));
+		emit_cone(builder, centre, rg_v3(0.0f, 0.86f, 0.50f), radius * 0.34f,
+			  height * 0.95f, skin_one((uint16_t)joint), 0.6f);
 	}
 }
 
@@ -902,25 +940,42 @@ static void emit_wing(mesh_builder *builder, const rg_alien_skeleton *skeleton,
 static void emit_tail(mesh_builder *builder, const rg_alien_skeleton *skeleton,
 		      const rg_vec3 *rest)
 {
-	mesh_section sections[5];
+	mesh_section sections[8];
 	uint32_t count;
-	rg_vec3 previous = rest[skeleton->root_joint];
+	rg_vec3 previous;
+	float previous_radius;
 
 	if (skeleton->tail_count == 0) {
 		return;
 	}
-	count = skeleton->tail_count + 1u;
-	if (count > 5) {
-		count = 5;
+	/* Start the tail at the body's own rear so the two lofts meet: anchoring it
+	 * half a body-length behind the hip leaves a visible gap and a stray cap. */
+	previous = rest[skeleton->root_joint];
+	previous_radius = skeleton->joints[skeleton->root_joint].radius;
+	count = skeleton->tail_count + 2u;
+	if (count > 8) {
+		count = 8;
 	}
 	for (uint32_t i = 0; i < count; i++) {
-		uint32_t joint = skeleton->tail_first + (i == 0 ? 0u : i - 1u);
-		rg_vec3 centre = rest[joint];
-		float radius = skeleton->joints[joint].radius;
+		rg_vec3 centre;
+		float radius;
+		uint16_t joint;
 
-		if (i == 0) {
-			centre = rg_v3_lerp(previous, rest[skeleton->tail_first], 0.5f);
-			radius *= 1.2f;
+		if (i + 1u >= count) {
+			joint = (uint16_t)(skeleton->tail_first + skeleton->tail_count - 1u);
+			centre = rest[joint];
+			radius = skeleton->joints[joint].radius * 0.7f;
+		} else if (i == 0) {
+			joint = skeleton->root_joint;
+			centre = previous;
+			radius = previous_radius * 0.92f;
+		} else {
+			uint32_t step = i - 1u;
+
+			step = step * skeleton->tail_count / (count - 2u);
+			joint = (uint16_t)(skeleton->tail_first + step);
+			centre = rest[joint];
+			radius = skeleton->joints[joint].radius;
 		}
 		memset(&sections[i], 0, sizeof(sections[i]));
 		sections[i].centre = centre;
@@ -928,8 +983,7 @@ static void emit_tail(mesh_builder *builder, const rg_alien_skeleton *skeleton,
 		sections[i].up = rg_v3(0.0f, 1.0f, 0.0f);
 		sections[i].rx = radius;
 		sections[i].ry = radius * 0.85f;
-		sections[i].skin =
-			skin_one((uint16_t)(i == 0 ? skeleton->root_joint : joint));
+		sections[i].skin = skin_one(joint);
 		sections[i].u_base = 0.42f;
 		sections[i].v = (float)i / (float)count * 0.2f;
 	}
@@ -948,7 +1002,7 @@ static void build_parts(mesh_builder *builder, const rg_alien_genome *genome,
 		if (skeleton->wing_limb[0] == i || skeleton->wing_limb[1] == i) {
 			emit_wing(builder, skeleton, limb, rest, columns);
 		} else {
-			emit_limb(builder, skeleton, limb, rest);
+			emit_limb(builder, genome, skeleton, limb, rest);
 		}
 	}
 	emit_spines(builder, genome, skeleton, rest);

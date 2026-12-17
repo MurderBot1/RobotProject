@@ -627,41 +627,51 @@ static void render_lineup(preview *frame, mesh_cache *cache, const char *directo
 	save(frame, directory, "lineup.png");
 }
 
+/* Contact sheet: each species is rendered as its own full frame and then cropped
+ * into its tile, so every panel shares one scale, one exposure and one horizon.
+ * Rendering straight into tile viewports left the panels at different sizes and
+ * overprinting one another. */
 static void render_gaits(preview *frame, mesh_cache *cache, const char *directory)
 {
-	rg_alien_ground ground;
 	const uint32_t columns = 4;
 	const uint32_t rows = 2;
+	rg_alien_ground ground;
+	uint8_t *sheet = malloc((size_t)WIDTH * HEIGHT * 4u);
 
+	if (!sheet) {
+		return;
+	}
 	ground.height = plateau_height;
 	ground.normal = plateau_normal;
 	ground.user = NULL;
 	shadow_ground_height = flat_shadow_height;
-	for (uint32_t row = 0; row < rows; row++) {
-		for (uint32_t column = 0; column < columns; column++) {
-			uint32_t species = row * columns + column;
-			viewport view = { column * (WIDTH / columns), row * (HEIGHT / rows),
-					  (column + 1u) * (WIDTH / columns),
-					  (row + 1u) * (HEIGHT / rows) };
+
+	for (uint32_t index = 0; index < columns * rows; index++) {
+		uint32_t species = index;
+		uint32_t tile_x = (index % columns) * (WIDTH / columns);
+		uint32_t tile_y = (index / columns) * (HEIGHT / rows);
+		uint32_t tile_w = WIDTH / columns;
+		uint32_t tile_h = HEIGHT / rows;
+		viewport full = { 0u, 0u, WIDTH, HEIGHT };
+
+		if (species < RG_ALIEN_SPECIES_COUNT) {
 			rg_alien_genome genome;
 			rg_alien_skeleton skeleton;
 			rg_alien_anim anim;
 			rg_vec3 position = rg_v3(0.0f, 0.0f, 0.0f);
+			const rg_alien_mesh *panel_mesh;
 			camera cam;
 
-			if (species >= RG_ALIEN_SPECIES_COUNT) {
-				continue;
-			}
 			rg_alien_genome_variant(species, 5150u, 2u, &genome);
 			rg_alien_skeleton_build(&genome, &skeleton);
 			rg_alien_anim_init(&genome, 21u + species, &anim);
-			anim.gait_phase = 0.22f + (float)row * 0.26f + (float)column * 0.11f;
+			anim.gait_phase = 0.18f + (float)species * 0.13f;
 			for (uint32_t tick = 0; tick < 60; tick++) {
-				float speed = genome.speed * (0.35f + 0.45f * (float)row);
-				rg_alien_anim_tick(&genome, &anim, 1.0f / 60.0f, speed, 0.2f);
+				rg_alien_anim_tick(&genome, &anim, 1.0f / 60.0f,
+						   genome.speed * 0.55f, 0.2f);
 			}
+			panel_mesh = get_mesh(cache, &genome, 0u);
 			{
-				const rg_alien_mesh *panel_mesh = get_mesh(cache, &genome, 0u);
 				rg_vec3 centre = panel_mesh
 							 ? rg_v3_scale(rg_v3_add(panel_mesh->bounds_min,
 										 panel_mesh->bounds_max),
@@ -672,14 +682,77 @@ static void render_gaits(preview *frame, mesh_cache *cache, const char *director
 									panel_mesh->bounds_max) * 0.5f
 						       : 1.5f;
 
-				cam = fit_camera(centre, radius, 0.55f, 0.12f, 0.8f);
+				centre.y = radius * 0.55f;
+				cam = fit_camera(centre, radius, 0.55f, 0.10f, 0.78f);
 			}
-			reset_frame(frame, view, cam, rg_v3(-0.45f, 0.78f, 0.44f));
-			fill_rect(frame, view);
+			reset_frame(frame, full, cam, rg_v3(-0.45f, 0.78f, 0.44f));
+			draw_sky(frame);
 			draw_flat_ground(frame, 40.0f, 2.0f);
+			draw_shadow(frame, position, genome.body_radius * genome.scale * 1.8f);
 			draw_creature(frame, cache, &genome, &anim, &ground, position, 0.55f, 0u, 1.0f);
+		} else {
+			viewport full = { 0u, 0u, WIDTH, HEIGHT };
+
+			reset_frame(frame, full, fit_camera(rg_v3(0.0f, 1.2f, 0.0f), 3.0f, 0.55f,
+							   0.10f, 0.78f),
+				    rg_v3(-0.45f, 0.78f, 0.44f));
+			draw_sky(frame);
+			draw_flat_ground(frame, 40.0f, 2.0f);
+		}
+		/* Crop the middle of the full frame, at the tile's aspect, into the sheet. */
+		{
+			uint32_t crop_h = (uint32_t)((float)HEIGHT * 0.86f);
+			uint32_t crop_w = (uint32_t)((float)crop_h * (float)tile_w / (float)tile_h);
+			uint32_t crop_x = (WIDTH - crop_w) / 2u;
+			uint32_t crop_y = (HEIGHT - crop_h) / 2u;
+
+			for (uint32_t y = 0; y < tile_h; y++) {
+				uint32_t sy = crop_y + (uint32_t)((float)y * (float)crop_h / (float)tile_h);
+
+				for (uint32_t x = 0; x < tile_w; x++) {
+					uint32_t sx =
+						crop_x + (uint32_t)((float)x * (float)crop_w /
+								    (float)tile_w);
+					size_t dst = ((size_t)(tile_y + y) * WIDTH + tile_x + x) * 4u;
+					size_t src = ((size_t)sy * WIDTH + sx) * 4u;
+
+					sheet[dst + 0u] = frame->colour[src + 0u];
+					sheet[dst + 1u] = frame->colour[src + 1u];
+					sheet[dst + 2u] = frame->colour[src + 2u];
+					sheet[dst + 3u] = 255u;
+				}
+			}
 		}
 	}
+	/* A hairline between panels, so the grid reads as a grid and not as a seam. */
+	for (uint32_t x = 0; x < WIDTH; x++) {
+		for (uint32_t row = 1; row < rows; row++) {
+			uint32_t y = row * (HEIGHT / rows);
+
+			for (uint32_t band = 0; band < 2u && y + band < HEIGHT; band++) {
+				size_t index = ((size_t)(y + band) * WIDTH + x) * 4u;
+
+				sheet[index + 0u] = 18u;
+				sheet[index + 1u] = 18u;
+				sheet[index + 2u] = 20u;
+			}
+		}
+	}
+	for (uint32_t column = 1; column < columns; column++) {
+		uint32_t x = column * (WIDTH / columns);
+
+		for (uint32_t y = 0; y < HEIGHT; y++) {
+			for (uint32_t band = 0; band < 2u && x + band < WIDTH; band++) {
+				size_t index = ((size_t)y * WIDTH + x + band) * 4u;
+
+				sheet[index + 0u] = 18u;
+				sheet[index + 1u] = 18u;
+				sheet[index + 2u] = 20u;
+			}
+		}
+	}
+	memcpy(frame->colour, sheet, (size_t)WIDTH * HEIGHT * 4u);
+	free(sheet);
 	save(frame, directory, "gaits.png");
 }
 
@@ -894,7 +967,9 @@ static void render_closeup(preview *frame, mesh_cache *cache, const char *direct
 		float radius = skeleton.joints[skeleton.head_joint].radius * genome.scale;
 
 		centre = rg_v3(head.x, head.y - radius * 0.9f, head.z);
-		cam = fit_camera(centre, radius * 3.2f, yaw + 0.6f, 0.08f, 0.7f);
+		/* Front three-quarter: the face, the jaw line and the eyes are the point
+		 * of a close-up, and the creature faces down -Z at this yaw. */
+		cam = fit_camera(centre, radius * 3.2f, yaw + 2.35f, 0.05f, 0.85f);
 	}
 	reset_frame(frame, full, cam, rg_v3(-0.42f, 0.80f, 0.42f));
 	draw_sky(frame);
