@@ -291,7 +291,8 @@ void rg_alien_voice_render(const rg_alien_vocal_event *event, uint32_t sample_ra
 	}
 
 	if (peak > 1e-4f) {
-		float gain = (event->volume <= 0.0f ? 0.5f : event->volume) / peak;
+		float loudness = event->volume <= 0.0f ? 0.5f : event->volume;
+		float gain = loudness * recipe.magnitude / peak;
 
 		for (uint32_t i = 0; i < frames && i < total; i++) {
 			samples[i] = tanhf(samples[i] * gain);

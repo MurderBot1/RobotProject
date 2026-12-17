@@ -51,11 +51,18 @@ static float cycle_seconds(const rg_alien_genome *genome)
 static float stride_at_speed(const rg_alien_genome *genome, float speed)
 {
 	float cycle = cycle_seconds(genome);
+	float leg = genome->limb_length * genome->scale;
 	float stride = speed * cycle;
-	float floor_stride = genome->limb_length * genome->scale * 0.35f;
+	float floor_stride = leg * 0.35f;
+	/* A leg cannot reach further than it is long: past this the phase advances
+	 * faster instead of the foot asking for a stride the body cannot deliver. */
+	float reach_limit = leg * 0.80f;
 
 	if (stride < floor_stride) {
 		stride = floor_stride;
+	}
+	if (reach_limit > 0.05f && stride > reach_limit) {
+		stride = reach_limit;
 	}
 	return stride > 0.02f ? stride : 0.02f;
 }
@@ -258,7 +265,7 @@ static void leg_target(const rg_alien_genome *genome, const rg_alien_skeleton *s
 	float normalized = clampf(speed / (genome->speed > 0.1f ? genome->speed : 1.0f), 0.0f, 1.0f);
 	float duty = clampf(0.64f - normalized * 0.24f, 0.36f, 0.68f);
 	float phase = wrap01(anim->gait_phase + limb->phase);
-	float stride_scale = stride * (0.55f + 0.45f * normalized);
+	float stride_scale = stride;
 	float offset_z;
 	float lift = 0.0f;
 	bool stance;
@@ -284,7 +291,7 @@ static void leg_target(const rg_alien_genome *genome, const rg_alien_skeleton *s
 	}
 
 	model.x = limb->anchor_offset.x * (1.0f + normalized * 0.05f);
-	model.y = -genome->hip_height * genome->scale;
+	model.y = -skeleton->hip_height;
 	model.z = offset_z;
 
 	world = to_world(context, rg_v3_add(model, rg_v3(0.0f, context->root.position.y, 0.0f)));
@@ -300,7 +307,6 @@ static void leg_target(const rg_alien_genome *genome, const rg_alien_skeleton *s
 	}
 	*out_lift = lift;
 	*out_target = rg_v3(model.x, model.y + lift, model.z);
-	(void)skeleton;
 }
 
 /* Slither: a travelling lateral wave down the spine and tail. */
@@ -528,9 +534,9 @@ void rg_alien_pose_solve(const rg_alien_genome *genome, const rg_alien_skeleton 
 
 		if (joint->kind == RG_ALIEN_JOINT_ROOT) {
 			context.rotation[i] = local[i];
-			context.position[i] = rg_v3_add(joint->offset,
-							rg_v3(0.0f, bob - death * skeleton->hip_height * 0.55f,
-							      0.0f));
+			context.position[i] = rg_v3_add(
+				joint->offset,
+				rg_v3(0.0f, bob - death * skeleton->hip_height * 0.55f, 0.0f));
 			context.position[i].x += sway;
 			context.scale[i] = rg_v3(1.0f, 1.0f, 1.0f);
 			continue;
@@ -558,6 +564,12 @@ void rg_alien_pose_solve(const rg_alien_genome *genome, const rg_alien_skeleton 
 			leg_target(genome, skeleton, limb, anim, &context, &target, &lift, &planted);
 			knee = solve_two_bone(hip, target, limb->upper_length, limb->lower_length,
 					      bend_hint, &ankle, &distance);
+			/* A foot only counts as planted when the leg actually reached the
+			 * ground. Overreaching on a steep step is a stretched leg, not a
+			 * footstep, and must not play a footstep or kick up dust. */
+			if (planted && rg_v3_distance(ankle, target) > 0.03f) {
+				planted = false;
+			}
 			upper_direction = rg_v3_normalize(rg_v3_sub(knee, hip));
 			lower_direction = rg_v3_normalize(rg_v3_sub(ankle, knee));
 

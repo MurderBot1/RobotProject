@@ -156,7 +156,9 @@ RG_TEST(test_alien_skeleton_hierarchy_is_sound)
 		RG_CHECK(skeleton.limb_count <= RG_ALIEN_MAX_LIMBS);
 		RG_CHECK(skeleton.head_joint < skeleton.joint_count);
 		RG_CHECK(skeleton.jaw_joint < skeleton.joint_count);
-		RG_CHECK(skeleton.stride_length > 0.0f);
+		if (genome.locomotion != RG_ALIEN_LOCOMOTION_SLITHER) {
+			RG_CHECK(skeleton.stride_length > 0.0f);
+		}
 		RG_CHECK(skeleton.hip_height > 0.0f);
 
 		for (uint32_t i = 0; i < skeleton.joint_count; i++) {

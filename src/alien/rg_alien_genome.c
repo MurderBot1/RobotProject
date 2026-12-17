@@ -335,6 +335,11 @@ void rg_alien_genome_make(uint32_t species, uint32_t seed, rg_alien_genome *out)
 	out->variant = stream_u32(&stream) % RG_ALIEN_MORPH_VARIANTS;
 
 	out->limbs = (uint8_t)stream_range_u32(&stream, def->limbs_min, def->limbs_max);
+	/* Limbs come in pairs; the pair count is what the body plan uses. */
+	out->limbs &= (uint8_t)~1u;
+	if (out->limbs < def->limbs_min) {
+		out->limbs = def->limbs_min;
+	}
 	out->segments = (uint8_t)stream_range_u32(&stream, def->segments_min, def->segments_max);
 	out->tail = (uint8_t)stream_range_u32(&stream, def->tail_min, def->tail_max);
 	out->eyes = (uint8_t)stream_range_u32(&stream, def->eyes_min, def->eyes_max);

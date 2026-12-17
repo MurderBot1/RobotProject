@@ -229,9 +229,14 @@ rg_alien_population *rg_alien_population_create(rg_arena *arena,
 	population->poses = rg_arena_alloc_zero(arena,
 						(size_t)settings.pose_budget * sizeof(rg_alien_pose),
 						RG_ARENA_DEFAULT_ALIGN);
-	population->pose_skeletons =
-		rg_arena_alloc_zero(arena, (size_t)settings.pose_budget * sizeof(rg_alien_skeleton),
-				    RG_ARENA_DEFAULT_ALIGN);
+	population->skeletons = rg_arena_alloc_zero(
+		arena,
+		(size_t)RG_ALIEN_SPECIES_COUNT * RG_ALIEN_MORPH_VARIANTS *
+			sizeof(rg_alien_skeleton),
+		RG_ARENA_DEFAULT_ALIGN);
+	population->skeleton_ready = rg_arena_alloc_zero(
+		arena, (size_t)RG_ALIEN_SPECIES_COUNT * RG_ALIEN_MORPH_VARIANTS,
+		RG_ARENA_DEFAULT_ALIGN);
 	population->attacks = rg_arena_alloc_zero(arena, (size_t)capacity * sizeof(rg_alien_attack),
 						  RG_ARENA_DEFAULT_ALIGN);
 	population->attack_valid =
@@ -248,14 +253,18 @@ rg_alien_population *rg_alien_population_create(rg_arena *arena,
 
 	if (!population->slots || !population->genomes || !population->free_next ||
 	    !population->previous_state || !population->pose_slots || !population->pose_index ||
-	    !population->poses || !population->pose_skeletons || !population->attacks ||
+	    !population->poses || !population->skeletons || !population->skeleton_ready ||
+	    !population->attacks ||
 	    !population->attack_valid || !population->vocals || !population->vocal_valid ||
 	    !population->footsteps || !population->footstep_species) {
 		return NULL;
 	}
 	for (uint32_t i = 0; i < capacity; i++) {
 		population->pose_index[i] = -1;
+		/* Every slot starts free, chained in order so the first spawn is slot 0. */
+		population->free_next[i] = i + 1u < capacity ? i + 1u : ALIEN_NONE;
 	}
+	population->free_head = 0;
 	population->pose_capacity = settings.pose_budget;
 	if (!alien_grid_init(&population->grid, arena, capacity, ALIEN_GRID_CELL,
 			     settings.world_extent)) {
@@ -448,58 +457,44 @@ typedef struct {
 	uint32_t index;
 } pose_candidate;
 
-/* Max-heap over distance: the pose budget wants the nearest, and a heap keeps the
- * selection linear in the population instead of sorting it every frame. */
-static void heap_push(pose_candidate *heap, uint32_t *count, uint32_t limit,
-		      pose_candidate candidate)
+/* Nearest-first selection for the pose budget: keep the list sorted ascending and
+ * reject anything further than the current worst, so the cost is linear in the
+ * population plus the (small) number of creatures that get promoted. */
+static uint32_t select_nearest(pose_candidate *list, uint32_t limit, const alien_slot *slots,
+			       uint32_t capacity, rg_vec3 viewer)
 {
-	uint32_t index;
+	uint32_t count = 0;
 
-	if (*count < limit) {
-		index = (*count)++;
-	} else {
-		if (candidate.distance >= heap[0].distance) {
-			return;
-		}
-		heap[0] = candidate;
-		index = 0;
-	}
-	while (index > 0) {
-		uint32_t parent = (index - 1u) / 2u;
-		if (heap[parent].distance >= heap[index].distance) {
-			break;
+	for (uint32_t i = 0; i < capacity; i++) {
+		const alien_slot *slot = &slots[i];
+		pose_candidate candidate;
+		uint32_t position;
+
+		if (!(slot->flags & (ALIEN_FLAG_ALIVE | ALIEN_FLAG_CORPSE))) {
+			continue;
 		}
 		{
-			pose_candidate swap = heap[parent];
-			heap[parent] = heap[index];
-			heap[index] = swap;
-		}
-		index = parent;
-	}
-	if (index == 0 && *count == limit) {
-		uint32_t current = 0;
-		for (;;) {
-			uint32_t left = current * 2u + 1u;
-			uint32_t right = left + 1u;
-			uint32_t largest = current;
+			rg_vec3 delta = rg_v3_sub(slot->position, viewer);
 
-			if (left < *count && heap[left].distance > heap[largest].distance) {
-				largest = left;
-			}
-			if (right < *count && heap[right].distance > heap[largest].distance) {
-				largest = right;
-			}
-			if (largest == current) {
-				break;
-			}
-			{
-				pose_candidate swap = heap[largest];
-				heap[largest] = heap[current];
-				heap[current] = swap;
-			}
-			current = largest;
+			candidate.distance = rg_v3_length_sq(delta);
 		}
+		if (rg_v3_length_sq(slot->position) < 0.0f) {
+			continue;
+		}
+		candidate.index = i;
+		if (count < limit) {
+			count++;
+		} else if (candidate.distance >= list[count - 1u].distance) {
+			continue;
+		}
+		position = count - 1u;
+		while (position > 0 && list[position - 1u].distance > candidate.distance) {
+			list[position] = list[position - 1u];
+			position--;
+		}
+		list[position] = candidate;
 	}
+	return count;
 }
 
 static uint32_t compact_events(rg_alien_population *population)
@@ -527,11 +522,12 @@ static void spawn_toward_target(rg_alien_population *population)
 	uint32_t budget = population->desc.max_spawns_per_tick;
 	uint32_t target = population->desc.target;
 	uint32_t attempts = 0;
+	uint32_t attempt_limit = budget * 3u + 4u;
 
 	if (target > population->capacity) {
 		target = population->capacity;
 	}
-	while (population->alive < target && budget > 0 && attempts < budget * 3u) {
+	while (population->alive < target && budget > 0 && attempts < attempt_limit) {
 		uint32_t draw = rg_hash_u32(population->desc.seed + population->spawn_counter * 31u +
 					    population->tick);
 		uint32_t species = alien_pick_species(population, draw);
@@ -685,46 +681,24 @@ uint32_t rg_alien_population_pose(rg_alien_population *population, rg_vec3 viewe
 	if (limit == 0) {
 		return 0;
 	}
-	for (uint32_t i = 0; i < population->capacity; i++) {
-		const alien_slot *slot = &population->slots[i];
-		rg_vec3 delta;
-		pose_candidate candidate;
-
-		if (!(slot->flags & ALIEN_FLAG_ALIVE) && !(slot->flags & ALIEN_FLAG_CORPSE)) {
-			continue;
-		}
-		if (slot->state == RG_ALIEN_STATE_SPAWN && slot->state_time < 0.15f) {
-			continue;
-		}
-		delta = rg_v3_sub(slot->position, viewer_position);
-		candidate.distance = rg_v3_length_sq(delta);
-		candidate.index = i;
-		heap_push(heap, &candidates, limit, candidate);
-	}
-
-	/* Sort the selection by distance so the pose order (and therefore the footstep
-	 * event order) is stable for a given frame. */
-	for (uint32_t i = 1; i < candidates; i++) {
-		pose_candidate key = heap[i];
-		uint32_t j = i;
-
-		while (j > 0 && heap[j - 1u].distance > key.distance) {
-			heap[j] = heap[j - 1u];
-			j--;
-		}
-		heap[j] = key;
-	}
+	candidates = select_nearest(heap, limit, population->slots, population->capacity,
+				    viewer_position);
 
 	for (uint32_t i = 0; i < candidates; i++) {
 		uint32_t index = heap[i].index;
 		alien_slot *slot = &population->slots[index];
 		rg_alien_genome *genome = &population->genomes[index];
-		rg_alien_skeleton *skeleton = &population->pose_skeletons[i];
+		uint32_t variant_slot =
+			(uint32_t)genome->species * RG_ALIEN_MORPH_VARIANTS + genome->variant;
+		rg_alien_skeleton *skeleton = &population->skeletons[variant_slot];
 		rg_alien_pose *pose = &population->poses[i];
 		rg_transform root;
 		uint16_t planted = 0;
 
-		rg_alien_skeleton_build(genome, skeleton);
+		if (!population->skeleton_ready[variant_slot]) {
+			rg_alien_skeleton_build(genome, skeleton);
+			population->skeleton_ready[variant_slot] = 1;
+		}
 		root.position = slot->position;
 		root.rotation = rg_quat_axis_angle(rg_v3(0.0f, 1.0f, 0.0f), slot->yaw);
 		root.scale = rg_v3(1.0f, 1.0f, 1.0f);
@@ -789,7 +763,16 @@ const rg_alien_skeleton *rg_alien_population_skeleton(const rg_alien_population 
 	if (pose < 0 || (uint32_t)pose >= population->posed) {
 		return NULL;
 	}
-	return &population->pose_skeletons[pose];
+	{
+		const rg_alien_genome *genome = &population->genomes[index];
+		uint32_t variant_slot =
+			(uint32_t)genome->species * RG_ALIEN_MORPH_VARIANTS + genome->variant;
+
+		if (!population->skeleton_ready[variant_slot]) {
+			return NULL;
+		}
+		return &population->skeletons[variant_slot];
+	}
 }
 
 bool rg_alien_population_result(const rg_alien_population *population, uint32_t index,

@@ -523,6 +523,7 @@ void alien_behaviour_tick(alien_batch *batch, uint32_t index)
 		}
 		break;
 	case RG_ALIEN_STATE_STUNNED:
+		slot->phase_timer -= batch->dt;
 		if (slot->phase_timer <= 0.0f) {
 			enter_state(batch, slot, genome, def,
 				    slot->panic > 0.0f ? RG_ALIEN_STATE_FLEE : RG_ALIEN_STATE_HUNT);
@@ -589,16 +590,20 @@ void alien_behaviour_tick(alien_batch *batch, uint32_t index)
 	case RG_ALIEN_STATE_APPROACH: {
 		rg_vec3 to_target = rg_v3_sub(slot->target_position, slot->position);
 		float distance = rg_v3_length(to_target);
-		float orbit = def->approach_radius;
+		/* Circle at the species' approach radius, but once the attack is off
+		 * cooldown the creature commits and closes to striking distance. */
+		bool committed = slot->attack_timer <= 0.05f;
+		float wanted = committed ? genome->reach * 0.55f : def->approach_radius;
 		rg_vec3 radial = distance > 1e-3f ? rg_v3_scale(to_target, 1.0f / distance)
 						  : heading_from_yaw(slot->yaw);
 		rg_vec3 tangent = rg_v3_cross(rg_v3(0.0f, 1.0f, 0.0f), radial);
 		float sign = signed_from(slot->seed, batch->tick / 30u) >= 0.0f ? 1.0f : -1.0f;
-		float closing = clampf((distance - orbit) * 0.35f, -1.0f, 1.0f);
+		float closing = clampf((distance - wanted) * (committed ? 1.4f : 0.35f), -1.0f, 1.0f);
+		float orbit_weight = committed ? 0.25f : 0.85f;
 
 		goal.direction = rg_v3_normalize(rg_v3_add(rg_v3_scale(radial, closing),
-							   rg_v3_scale(tangent, 0.85f * sign)));
-		goal.speed = genome->speed * (0.32f + 0.25f * fabsf(closing));
+							   rg_v3_scale(tangent, orbit_weight * sign)));
+		goal.speed = genome->speed * (committed ? 0.85f : 0.32f + 0.25f * fabsf(closing));
 		goal.face_yaw = alien_slot_yaw_towards(slot->position, slot->target_position);
 		goal.has_facing = true;
 		break;

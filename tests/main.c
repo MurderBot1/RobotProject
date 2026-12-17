@@ -45,6 +45,37 @@ int main(void)
 		}
 	}
 
+	/* Procedural aliens: genome, geometry, animation, behaviour and population */
+	RG_RUN(test_alien_genome_is_deterministic);
+	RG_RUN(test_alien_genome_stays_in_range);
+	RG_RUN(test_alien_genome_varies_between_individuals);
+	RG_RUN(test_alien_genome_variants_are_shared_and_stable);
+	RG_RUN(test_alien_species_table_is_coherent);
+	RG_RUN(test_alien_mesh_builds_every_species_and_lod);
+	RG_RUN(test_alien_mesh_is_reproducible);
+	RG_RUN(test_alien_skeleton_hierarchy_is_sound);
+	RG_RUN(test_alien_surface_describes_material);
+	RG_RUN(test_alien_gait_advances_with_distance);
+	RG_RUN(test_alien_feet_stand_on_the_ground);
+	RG_RUN(test_alien_feet_follow_a_slope);
+	RG_RUN(test_alien_pose_is_stable_over_ten_thousand_ticks);
+	RG_RUN(test_alien_hit_reaction_decays);
+	RG_RUN(test_alien_patrols_when_alone);
+	RG_RUN(test_alien_hunts_approaches_and_strikes);
+	RG_RUN(test_alien_flees_when_hurt);
+	RG_RUN(test_alien_panic_spreads_to_the_herd);
+	RG_RUN(test_alien_grazers_migrate);
+	RG_RUN(test_alien_tick_is_deterministic_across_workers);
+	RG_RUN(test_alien_tick_does_not_allocate);
+	RG_RUN(test_alien_corpses_retire);
+	RG_RUN(test_alien_population_respects_capacity);
+	RG_RUN(test_alien_voice_is_deterministic_and_bounded);
+	RG_RUN(test_alien_species_sound_different);
+	RG_RUN(test_alien_states_have_different_calls);
+	RG_RUN(test_alien_footsteps_sound_per_species);
+	RG_RUN(test_alien_stress_thousands_of_creatures);
+	RG_RUN(test_alien_pose_budget_is_flat);
+
 	printf("tests: %d checks, %d failures\n", rg_tests.checks, rg_tests.failures);
 	return rg_tests.failures == 0 ? 0 : 1;
 }

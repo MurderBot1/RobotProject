@@ -97,7 +97,11 @@ struct rg_alien_population {
 	uint32_t pose_capacity;
 	uint32_t posed;
 	rg_alien_pose *poses;
-	rg_alien_skeleton *pose_skeletons;
+	/* One skeleton per (species, morph variant): the mesh is shared, so the
+	 * skeleton that skins to it is too, and rebuilding it for every posed
+	 * creature was the pose budget's biggest cost. */
+	rg_alien_skeleton *skeletons;
+	uint8_t *skeleton_ready;
 	uint32_t *pose_slots;
 	int32_t *pose_index; /* per slot, -1 when not posed */
 

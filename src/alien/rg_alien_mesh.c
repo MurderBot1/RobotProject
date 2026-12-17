@@ -26,8 +26,25 @@ void rg_alien_skeleton_build(const rg_alien_genome *genome, rg_alien_skeleton *o
 	float body_len = genome->body_length * scale;
 	float body_r = genome->body_radius * scale;
 	float limb_len = genome->limb_length * scale;
-	float hip = genome->hip_height * scale;
+	float hip;
 	uint32_t spine = genome->segments < 1 ? 1u : genome->segments;
+
+	/* Standing height comes from the legs, not from a separate number: a body that
+	 * is taller than its legs cannot put its feet on the ground, and the IK would
+	 * leave it hovering. A crawl rides low on splayed limbs, a slither rests on
+	 * its belly. */
+	if (limb_len > 0.01f) {
+		if (genome->locomotion == RG_ALIEN_LOCOMOTION_CRAWL) {
+			hip = limb_len * 0.58f + body_r * 0.35f;
+		} else {
+			hip = limb_len * 0.90f;
+		}
+	} else {
+		hip = genome->hip_height * scale;
+	}
+	if (genome->locomotion == RG_ALIEN_LOCOMOTION_SLITHER) {
+		hip = body_r * 0.85f;
+	}
 	uint32_t pairs;
 	uint32_t limb_index = 0;
 	uint32_t joint = 0;

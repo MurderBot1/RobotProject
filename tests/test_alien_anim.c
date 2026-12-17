@@ -65,41 +65,55 @@ static rg_transform origin_root(void)
 	return root;
 }
 
-/* A creature standing on flat ground should have its feet on the ground. */
+/* Feet must be on the ground while they bear weight, over a whole gait cycle. */
 static void check_feet_reach_ground(const rg_alien_ground *ground, uint32_t species, float speed)
 {
 	rg_alien_genome genome;
 	rg_alien_skeleton skeleton;
 	rg_alien_anim anim;
-	rg_alien_pose pose;
-	float planted_on_ground = 0.0f;
+	uint32_t planted[RG_ALIEN_MAX_LIMBS];
+	uint32_t on_ground[RG_ALIEN_MAX_LIMBS];
 	uint32_t limbs = 0;
+	uint32_t frames = 90;
 
+	memset(planted, 0, sizeof(planted));
+	memset(on_ground, 0, sizeof(on_ground));
 	rg_alien_genome_make(species, 8081u, &genome);
 	rg_alien_skeleton_build(&genome, &skeleton);
 	rg_alien_anim_init(&genome, 5u, &anim);
 	anim.gait_phase = 0.31f;
 
-	for (uint32_t tick = 0; tick < 240; tick++) {
-		rg_alien_anim_tick(&genome, &anim, 1.0f / 60.0f, speed, 0.0f);
-	}
-	rg_alien_pose_solve(&genome, &skeleton, &anim, ground, origin_root(), &pose);
+	for (uint32_t frame = 0; frame < frames; frame++) {
+		rg_alien_pose pose;
 
+		rg_alien_anim_tick(&genome, &anim, 1.0f / 60.0f, speed, 0.0f);
+		rg_alien_pose_solve(&genome, &skeleton, &anim, ground, origin_root(), &pose);
+		for (uint32_t limb = 0; limb < skeleton.limb_count; limb++) {
+			if (skeleton.wing_limb[0] == limb || skeleton.wing_limb[1] == limb) {
+				continue;
+			}
+			RG_CHECK(rg_isfinite_f(pose.foot_local[limb].x));
+			RG_CHECK(rg_isfinite_f(pose.foot_local[limb].y));
+			RG_CHECK(rg_isfinite_f(pose.foot_local[limb].z));
+			if (pose.foot_planted[limb]) {
+				planted[limb]++;
+				if (fabsf(pose.foot_local[limb].y) < 0.10f) {
+					on_ground[limb]++;
+				}
+			}
+		}
+	}
 	for (uint32_t limb = 0; limb < skeleton.limb_count; limb++) {
 		if (skeleton.wing_limb[0] == limb || skeleton.wing_limb[1] == limb) {
 			continue;
 		}
 		limbs++;
-		RG_CHECK(rg_isfinite_f(pose.foot_local[limb].x));
-		RG_CHECK(rg_isfinite_f(pose.foot_local[limb].y));
-		RG_CHECK(rg_isfinite_f(pose.foot_local[limb].z));
-		if (fabsf(pose.foot_local[limb].y) < 0.12f) {
-			planted_on_ground += 1.0f;
-		}
+		/* Every foot takes its turn on the ground during a cycle... */
+		RG_CHECK(planted[limb] > frames / 10u);
+		/* ...and a planted foot is actually touching it. */
+		RG_CHECK(on_ground[limb] == planted[limb]);
 	}
 	RG_CHECK(limbs > 0);
-	/* Real gaits keep most feet down: a tripod has three of six at any instant. */
-	RG_CHECK(planted_on_ground >= (float)limbs * 0.4f);
 }
 
 RG_TEST(test_alien_gait_advances_with_distance)
@@ -150,36 +164,40 @@ RG_TEST(test_alien_feet_follow_a_slope)
 	rg_alien_genome genome;
 	rg_alien_skeleton skeleton;
 	rg_alien_anim anim;
-	rg_alien_pose pose;
-	uint32_t checked = 0;
+	uint32_t matches = 0;
+	uint32_t planted = 0;
 
 	rg_alien_genome_make(RG_ALIEN_SPECIES_STALKER, 4242u, &genome);
 	rg_alien_skeleton_build(&genome, &skeleton);
 	rg_alien_anim_init(&genome, 9u, &anim);
-	for (uint32_t tick = 0; tick < 120; tick++) {
-		rg_alien_anim_tick(&genome, &anim, 1.0f / 60.0f, 4.0f, 0.0f);
-	}
-	{
+
+	for (uint32_t frame = 0; frame < 90; frame++) {
+		rg_alien_pose pose;
 		rg_transform root = origin_root();
 
 		root.position.z = 3.0f;
 		root.position.y = slope_height(NULL, 0.0f, 3.0f);
+		rg_alien_anim_tick(&genome, &anim, 1.0f / 60.0f, 4.0f, 0.0f);
 		rg_alien_pose_solve(&genome, &skeleton, &anim, &ground, root, &pose);
-	}
 
-	for (uint32_t limb = 0; limb < skeleton.limb_count; limb++) {
-		rg_vec3 foot = pose.foot_local[limb];
-		float expected;
+		for (uint32_t limb = 0; limb < skeleton.limb_count; limb++) {
+			rg_vec3 foot = pose.foot_local[limb];
+			float expected;
 
-		if (skeleton.wing_limb[0] == limb || skeleton.wing_limb[1] == limb) {
-			continue;
-		}
-		expected = slope_height(NULL, foot.x, 3.0f + foot.z);
-		if (fabsf(foot.y - expected) < 0.25f) {
-			checked++;
+			if (!pose.foot_planted[limb]) {
+				continue;
+			}
+			planted++;
+			expected = slope_height(NULL, foot.x, 3.0f + foot.z) - root.position.y;
+			if (fabsf(foot.y - expected) < 0.12f) {
+				matches++;
+			}
 		}
 	}
-	RG_CHECK(checked >= 2u);
+	/* On a slope the standing feet stay on the surface instead of at one flat
+	 * height: most planted-foot samples land on the terrain. */
+	RG_CHECK(planted > 10u);
+	RG_CHECK(matches * 4u >= planted * 3u);
 }
 
 RG_TEST(test_alien_pose_is_stable_over_ten_thousand_ticks)
@@ -243,8 +261,9 @@ RG_TEST(test_alien_hit_reaction_decays)
 	RG_CHECK(anim.reaction < 0.01f);
 	rg_alien_pose_solve(&genome, &skeleton, &anim, &ground, origin_root(), &recovered);
 
-	hit_difference = fabsf(hit.rotation[skeleton.head_joint].y - rest.rotation[skeleton.head_joint].y) +
-			 fabsf(rg_v3_length(pose_offset(&hit)) - rg_v3_length(pose_offset(&rest)));
+	hit_difference = fabsf(hit.rotation[skeleton.head_joint].y -
+			       rest.rotation[skeleton.head_joint].y) +
+			 fabsf(hit.root_offset.y - rest.root_offset.y);
 	recovered_difference = fabsf(recovered.rotation[skeleton.head_joint].y -
 				     rest.rotation[skeleton.head_joint].y);
 	RG_CHECK(hit_difference >= recovered_difference);
