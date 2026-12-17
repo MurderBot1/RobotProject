@@ -201,3 +201,43 @@ RG_TEST(test_body_build_is_deterministic)
 	RG_CHECK(memcmp(a.parts, b.parts, sizeof(a.parts)) == 0);
 	RG_CHECK(memcmp(a.per_bone, b.per_bone, sizeof(a.per_bone)) == 0);
 }
+
+RG_TEST(test_body_visor_faces_the_camera_in_the_showcase_pose)
+{
+	/* The capture scene aims the torso and raises both arms; the head must then be
+	 * looking at the lens, or the frame that judges the robot shows the back of its
+	 * helmet. This pins the convention down as a number instead of an eyeball. */
+	rg_rig rig;
+	rg_pose pose;
+	rg_transform world[RG_BONE_COUNT];
+	rg_robot_body body;
+	rg_vec3 cam = rg_v3(2.30f, 1.55f, 3.15f);
+	rg_vec3 visor = rg_v3(0.0f, 0.0f, 0.0f);
+	rg_vec3 normal;
+	rg_vec3 to_cam;
+	bool found = false;
+	uint32_t i;
+
+	rg_rig_init(&rig);
+	rg_rig_pose_rest(&pose);
+	rg_rig_aim(&rig, &pose, rg_v3(0.34f, 0.02f, 1.0f));
+	rg_rig_evaluate(&rig, &pose, world);
+	rg_robot_body_build(&body);
+
+	for (i = 0; i < body.count; ++i) {
+		if (body.parts[i].material == RG_ROBOT_MAT_GLASS && body.parts[i].bone == RG_BONE_HEAD) {
+			/* The visor sits at the head's -Z face, so that is its outward normal. */
+			rg_vec3 local_face = rg_v3(0.0f, 0.0f, -1.0f);
+
+			visor = rg_transform_point(world[RG_BONE_HEAD], body.parts[i].offset);
+			normal = rg_v3_normalize(rg_transform_direction(world[RG_BONE_HEAD], local_face));
+			found = true;
+			break;
+		}
+	}
+	RG_CHECK(found);
+	to_cam = rg_v3_normalize(rg_v3_sub(cam, visor));
+	/* Facing the camera means the visor's normal points at it: a dot product near 1.
+	 * Sideways-on (a profile) is 0, and the back is negative. */
+	RG_CHECK(rg_v3_dot(normal, to_cam) > 0.55f);
+}
