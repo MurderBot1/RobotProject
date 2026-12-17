@@ -60,6 +60,8 @@ local include_paths = {
 	"src/view",
 	"src/phys",
 	"src/planet",
+	"src/game",
+	"src/game/robot",
 	"src/win32",
 	"build/generated",
 }
@@ -102,7 +104,7 @@ workspace "RobotGame"
 
 project "rgcore"
 	kind "StaticLib"
-	files { "src/core/**.c", "src/core/**.h", "src/scene/rg_scene.c", "src/scene/rg_scene.h", "src/input/rg_input.c", "src/input/rg_input.h", "src/view/rg_view.c", "src/view/rg_view.h", "src/gfx/rg_gfx_math.c", "src/gfx/rg_gfx_math.h", "src/planet/**.c", "src/planet/**.h", "src/audio/rg_synth.c", "src/audio/rg_mixer.c", "src/audio/rg_audio.h" }
+	files { "src/core/**.c", "src/core/**.h", "src/scene/rg_scene.c", "src/scene/rg_scene.h", "src/input/rg_input.c", "src/input/rg_input.h", "src/view/**.c", "src/view/**.h", "src/gfx/rg_gfx_math.c", "src/gfx/rg_gfx_math.h", "src/planet/**.c", "src/planet/**.h", "src/audio/rg_synth.c", "src/audio/rg_mixer.c", "src/audio/rg_audio.h", "src/game/robot/**.c", "src/game/robot/**.h" }
 	includedirs(include_paths)
 	warnings "Extra"
 	buildoptions { "-Wshadow" }
