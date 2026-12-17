@@ -69,6 +69,19 @@ bool rg_planet_atlas_view_rows(const rg_planet_view_cache *cache, const rg_plane
 			       const rg_planet_sky_state *sky, rg_vec3 eye, float yaw, float pitch,
 			       float fov_y, uint32_t y_begin, uint32_t y_end, rg_image *out);
 
+/* How much of the sun's disc a point sees through the terrain: 0 is full sun, 1
+ * is fully in shadow. The edge is a penumbra, not a step, because the sun is a
+ * disc: its width grows with the distance to the occluder. Device-free and pure,
+ * so the shape of a shadow can be tested without an image. */
+float rg_planet_atlas_sun_occlusion(const rg_planet_view_cache *cache, const rg_planet_def *def,
+				    rg_vec3 from, rg_vec3 sun, float max_distance,
+				    float sun_radius);
+
+/* The penumbra term itself: the fraction of the sun's disc blocked at `depth`
+ * metres inside the shadow's core, `distance` metres from the occluder, for a sun
+ * of angular radius `sun_radius` radians. */
+float rg_planet_penumbra(float depth, float distance, float sun_radius);
+
 /* Top-down shaded-relief map of a square patch, sun from the north-west. */
 bool rg_planet_atlas_map(const rg_planet_def *def, rg_vec3 origin, float extent, uint32_t size,
 			 rg_image *out);

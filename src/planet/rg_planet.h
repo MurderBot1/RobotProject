@@ -203,6 +203,7 @@ typedef struct {
 	float sky_mie_g;
 	rg_vec3 sun_colour;
 	float sun_intensity;
+	float sun_angular_radius;  /* radians; the sun's disc, which sets shadow softness */
 	float sky_ambient;
 	float sky_exposure;        /* EV applied by the tonemap */
 	float fog_density;         /* 1/m at datum */
