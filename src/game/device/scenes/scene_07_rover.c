@@ -19,8 +19,6 @@
  * Two framings: a hero three-quarter that shows the silhouette, and a wheel-level pass
  * that shows the suspension, the tyres and the lamps close up. */
 
-#define ROVER_TILES 5u
-#define ROVER_CHUNK_LEVEL 1u /* 64 m chunks, ~1 m cells */
 #define ROVER_SEED 20261217u
 #define ROVER_ARCHETYPE RG_PLANET_ARCH_ROCKY
 
@@ -33,8 +31,7 @@ typedef struct {
 	/* Ground. */
 	rg_planet_def def;
 	rg_planet_mesh_buffers buffers;
-	rg_mesh tiles[ROVER_TILES * ROVER_TILES];
-	uint32_t tile_count;
+	rg_mesh ground_mesh;
 	rg_texture ground_albedo;
 	rg_texture ground_normal;
 	rg_texture ground_orm;
@@ -69,14 +66,14 @@ static const rg_demo_sky rover_sky_hero = {
 	.elevation_deg = 27.0f,
 	.azimuth_deg = 196.0f,
 	.sun_color = { 1.0f, 0.90f, 0.78f },
-	.sun_intensity = 2.7f,
-	.zenith = { 0.15f, 0.33f, 0.63f },
-	.horizon = { 0.78f, 0.82f, 0.88f },
-	.ground = { 0.32f, 0.28f, 0.24f },
+	.sun_intensity = 2.30f,
+	.zenith = { 0.11f, 0.26f, 0.58f },
+	.horizon = { 0.70f, 0.76f, 0.86f },
+	.ground = { 0.30f, 0.26f, 0.22f },
 	.rayleigh = 1.15f,
 	.turbidity = 2.2f,
 	.cloud_coverage = 0.18f,
-	.exposure = 1.10f,
+	.exposure = 1.15f,
 	.fog_density = 0.0f,
 };
 
@@ -84,14 +81,14 @@ static const rg_demo_sky rover_sky_low = {
 	.elevation_deg = 16.0f,
 	.azimuth_deg = 168.0f,
 	.sun_color = { 1.0f, 0.82f, 0.62f },
-	.sun_intensity = 2.2f,
-	.zenith = { 0.12f, 0.26f, 0.54f },
-	.horizon = { 0.86f, 0.74f, 0.66f },
-	.ground = { 0.30f, 0.25f, 0.21f },
+	.sun_intensity = 2.00f,
+	.zenith = { 0.10f, 0.22f, 0.50f },
+	.horizon = { 0.80f, 0.70f, 0.62f },
+	.ground = { 0.28f, 0.24f, 0.20f },
 	.rayleigh = 1.45f,
 	.turbidity = 2.8f,
 	.cloud_coverage = 0.12f,
-	.exposure = 1.20f,
+	.exposure = 1.25f,
 	.fog_density = 0.0f,
 };
 
@@ -201,8 +198,8 @@ static bool find_standing_ground(const rg_planet_def *def, rg_vec3 landing, rg_v
 				continue;
 			}
 			for (int k = 0; k < 8; ++k) {
-				const float ox = (k & 1 ? 2.2f : -2.2f);
-				const float oz = (k & 2 ? 2.2f : -2.2f);
+				const float ox = (k & 1 ? 6.5f : -6.5f);
+				const float oz = (k & 2 ? 6.5f : -6.5f);
 				const float delta =
 					fabsf(rg_planet_height(def, px + ox, pz + oz) - centre.height);
 
@@ -224,80 +221,82 @@ static bool find_standing_ground(const rg_planet_def *def, rg_vec3 landing, rg_v
 	return true;
 }
 
+/* The ground: a grid sampled from the planet's own height function, so the rover
+ * stands on the same surface the rest of the game uses. It is one mesh rather than
+ * the chunk pool because this scene only ever needs the few hundred metres around
+ * the rover, and one draw is enough for that. */
 static bool build_ground(rg_gfx *gfx, const rg_vec3 standing)
 {
+	const int32_t cells = 128;
+	const float cell = 1.5f;
+	const int32_t side = cells + 1;
+	const uint32_t vertex_count = (uint32_t)(side * side);
+	const uint32_t index_count = (uint32_t)(cells * cells * 6);
 	rg_planet_material_desc material;
 	rg_texture_gen_desc normal_desc;
 	rg_arena arena;
 	rg_material_desc desc;
-	int32_t base_x;
-	int32_t base_z;
-	uint32_t vt_capacity;
-	uint32_t ix_capacity;
-	uint32_t water_vt;
-	uint32_t water_ix;
-	uint32_t instances;
-	uint32_t tx;
-	uint32_t tz;
+	rg_mesh_bounds bounds;
+	rg_vertex *verts;
+	uint32_t *indices;
+	int32_t iz;
+	int32_t ix;
 
-	rg_planet_chunk_capacity(ROVER_CHUNK_LEVEL, &vt_capacity, &ix_capacity, &water_vt, &water_ix,
-				 &instances);
-	if (vt_capacity == 0u || ix_capacity == 0u) {
+	verts = (rg_vertex *)rg_malloc(sizeof(rg_vertex) * vertex_count);
+	indices = (uint32_t *)rg_malloc(sizeof(uint32_t) * index_count);
+	if (!verts || !indices) {
+		rg_free(verts);
+		rg_free(indices);
 		return false;
 	}
 
-	memset(&g_rover.buffers, 0, sizeof(g_rover.buffers));
-	g_rover.buffers.vertex_capacity = vt_capacity;
-	g_rover.buffers.index_capacity = ix_capacity;
-	g_rover.buffers.water_vertex_capacity = water_vt;
-	g_rover.buffers.water_index_capacity = water_ix;
-	g_rover.buffers.instance_capacity = instances;
-	g_rover.buffers.vertices = (rg_planet_vertex *)rg_malloc(sizeof(rg_planet_vertex) * vt_capacity);
-	g_rover.buffers.surface =
-		(rg_planet_surface_vertex *)rg_malloc(sizeof(rg_planet_surface_vertex) * vt_capacity);
-	g_rover.buffers.indices = (uint32_t *)rg_malloc(sizeof(uint32_t) * ix_capacity);
-	g_rover.buffers.water_vertices =
-		(rg_planet_vertex *)rg_malloc(sizeof(rg_planet_vertex) * (water_vt ? water_vt : 1u));
-	g_rover.buffers.water_indices =
-		(uint32_t *)rg_malloc(sizeof(uint32_t) * (water_ix ? water_ix : 1u));
-	g_rover.buffers.instances =
-		(rg_planet_instance *)rg_malloc(sizeof(rg_planet_instance) * (instances ? instances : 1u));
-	if (!g_rover.buffers.vertices || !g_rover.buffers.surface || !g_rover.buffers.indices ||
-	    !g_rover.buffers.water_vertices || !g_rover.buffers.water_indices ||
-	    !g_rover.buffers.instances) {
-		return false;
-	}
+	bounds.min = rg_v3(1.0e9f, 1.0e9f, 1.0e9f);
+	bounds.max = rg_v3(-1.0e9f, -1.0e9f, -1.0e9f);
 
-	{
-		/* Chunk ids are in units of that level's own cell, so the grid has to be
-		   divided by the level's size and not the base size. */
-		const float cell = (float)RG_PLANET_BASE_CHUNK_SIZE /
-				   (float)(1u << ROVER_CHUNK_LEVEL);
+	for (iz = 0; iz < side; ++iz) {
+		for (ix = 0; ix < side; ++ix) {
+			rg_vertex *v = &verts[(uint32_t)iz * (uint32_t)side + (uint32_t)ix];
+			const float x = standing.x + ((float)ix - (float)cells * 0.5f) * cell;
+			const float z = standing.z + ((float)iz - (float)cells * 0.5f) * cell;
+			const float h = rg_planet_height(&g_rover.def, x, z);
+			const float hx = rg_planet_height(&g_rover.def, x + 0.5f, z) -
+					 rg_planet_height(&g_rover.def, x - 0.5f, z);
+			const float hz = rg_planet_height(&g_rover.def, x, z + 0.5f) -
+					 rg_planet_height(&g_rover.def, x, z - 0.5f);
 
-		base_x = (int32_t)floorf(standing.x / cell) - (int32_t)ROVER_TILES / 2;
-		base_z = (int32_t)floorf(standing.z / cell) - (int32_t)ROVER_TILES / 2;
-	}
+			memset(v, 0, sizeof(*v));
+			v->position = rg_v3(x, h, z);
+			v->normal = rg_v3_normalize(rg_v3(-hx, 1.0f, -hz));
+			v->uv = rg_v2(x, z);
+			v->tangent = rg_v4(1.0f, 0.0f, 0.0f, 1.0f);
 
-	for (tz = 0; tz < ROVER_TILES; tz++) {
-		for (tx = 0; tx < ROVER_TILES; tx++) {
-			rg_planet_node_id id;
-			rg_planet_node_mesh mesh;
-
-			id.x = base_x + (int32_t)tx;
-			id.z = base_z + (int32_t)tz;
-			id.level = ROVER_CHUNK_LEVEL;
-			if (!rg_planet_build_chunk(&g_rover.def, id, &g_rover.buffers, &mesh)) {
-				continue;
-			}
-			g_rover.tiles[g_rover.tile_count] = rg_gfx_mesh_create(
-				gfx, (const rg_vertex *)mesh.vertices, mesh.vertex_count, mesh.indices,
-				mesh.index_count, (const rg_mesh_bounds *)&mesh.bounds);
-			if (g_rover.tiles[g_rover.tile_count] != RG_MESH_NONE) {
-				g_rover.tile_count++;
-			}
+			bounds.min = rg_v3(fminf(bounds.min.x, x), fminf(bounds.min.y, h),
+					   fminf(bounds.min.z, z));
+			bounds.max = rg_v3(fmaxf(bounds.max.x, x), fmaxf(bounds.max.y, h),
+					   fmaxf(bounds.max.z, z));
 		}
 	}
-	if (g_rover.tile_count == 0u) {
+
+	for (iz = 0; iz < cells; ++iz) {
+		for (ix = 0; ix < cells; ++ix) {
+			const uint32_t base = (uint32_t)iz * (uint32_t)side + (uint32_t)ix;
+			uint32_t *dst = &indices[((uint32_t)iz * (uint32_t)cells + (uint32_t)ix) * 6u];
+
+			dst[0] = base;
+			dst[1] = base + (uint32_t)side;
+			dst[2] = base + 1u;
+			dst[3] = base + 1u;
+			dst[4] = base + (uint32_t)side;
+			dst[5] = base + (uint32_t)side + 1u;
+		}
+	}
+
+	bounds.center = rg_v3_scale(rg_v3_add(bounds.min, bounds.max), 0.5f);
+	bounds.radius = 0.5f * rg_v3_length(rg_v3_sub(bounds.max, bounds.min));
+	g_rover.ground_mesh = rg_gfx_mesh_create(gfx, verts, vertex_count, indices, index_count, &bounds);
+	rg_free(verts);
+	rg_free(indices);
+	if (g_rover.ground_mesh == RG_MESH_NONE) {
 		return false;
 	}
 
@@ -322,9 +321,11 @@ static bool build_ground(rg_gfx *gfx, const rg_vec3 standing)
 	desc.normal = g_rover.ground_normal;
 	desc.orm = g_rover.ground_orm;
 	desc.albedo_tint = rg_v4(1.0f, 1.0f, 1.0f, 1.0f);
-	desc.uv_scale = rg_v2(1.0f / material.tile_metres, 1.0f / material.tile_metres);
-	desc.roughness = material.desc.roughness_base;
-	desc.metallic = material.desc.metallic_base;
+	desc.uv_scale = rg_v2(1.0f / 6.0f, 1.0f / 6.0f);
+	/* The regolith descriptor carries a metalness that turns a flat surface into a
+	   sky mirror at grazing angles, which reads as a blown-out white floor. */
+	desc.roughness = 0.92f;
+	desc.metallic = 0.0f;
 	desc.normal_strength = 1.0f;
 	desc.casts_shadow = 1u;
 	desc.receives_shadow = 1u;
@@ -495,9 +496,7 @@ static void rover_draw(rg_gfx *gfx, const rg_gfx_frame_params *params)
 	if (!rover_build()) {
 		return;
 	}
-	for (uint32_t i = 0; i < g_rover.tile_count; ++i) {
-		rg_gfx_draw(gfx, 0u, g_rover.tiles[i], g_rover.ground, rg_mat4_identity());
-	}
+	rg_gfx_draw(gfx, 0u, g_rover.ground_mesh, g_rover.ground, rg_mat4_identity());
 	rg_gfx_draw(gfx, 0, g_rover.chassis, g_rover.hull, g_rover.chassis_xform);
 	rg_gfx_draw(gfx, 0, g_rover.chassis_metal, g_rover.metal, g_rover.chassis_xform);
 	rg_gfx_draw(gfx, 0, g_rover.chassis_lamp, g_rover.lamp, g_rover.chassis_xform);
