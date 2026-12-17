@@ -1,0 +1,160 @@
+# Building, testing and releasing RobotGame
+
+RobotGame is a native Windows program: C11, Win32 API, built with MinGW GCC
+through premake5-generated makefiles. There is no third-party runtime
+dependency — the executable links the C runtime and GCC support code statically,
+so the release artifact is a single standalone `.exe`.
+
+## Prerequisites
+
+| Tool | Version | Notes |
+| --- | --- | --- |
+| MSYS2 (MinGW-w64 GCC) | GCC 16.2 or newer | `C:\msys64\mingw64\bin\gcc.exe` |
+| GNU make | 4.x | `C:\msys64\usr\bin\make.exe` |
+| premake5 | 5.0.0-beta8 (pinned) | `C:\build-tools\premake5.exe`, or see below |
+
+Install the toolchain packages from an MSYS2 shell:
+
+```bash
+pacman -S --needed mingw-w64-x86-64-gcc mingw-w64-x86-64-binutils make
+```
+
+premake5 is downloaded from the premake-core GitHub releases and is pinned by
+version *and* SHA-256 in `.github/actions/setup-premake/action.yml`, which CI
+uses. Locally, any 5.0.0-beta8 binary works; put it on `PATH` or call it by its
+full path.
+
+Use the **MSYS2 shell** (`C:\msys64\usr\bin\bash -l`) for building. Git Bash has
+a POSIX `/tmp` that the native compiler cannot resolve, which shows up as
+`Cannot create temporary file in C:\Windows\: Permission denied`; if you want to
+build from another shell, point `TEMP` and `TMP` at a writable Windows path
+first.
+
+## Build
+
+From the repository root:
+
+```bash
+premake5 gmake2              # writes Makefile, *.make and build/generated/
+make -j"$(nproc)" config=release_x64
+make -j"$(nproc)" config=debug_x64
+```
+
+`make` on its own builds the `debug_x64` configuration. Output:
+
+| Path | What |
+| --- | --- |
+| `bin/Debug/RobotGame.exe` | debug executable |
+| `bin/Release/RobotGame.exe` | release executable (the release artifact) |
+| `bin/Debug/rgtests.exe`, `bin/Release/rgtests.exe` | test runner |
+| `build/obj/` | object files |
+| `build/generated/rg_build_version.h` | version header written by premake5 |
+
+`premake5` must be re-run after changing `premake5.lua` or the version; the
+generated files are git-ignored.
+
+Run the game with `bin/Release/RobotGame.exe`. Escape closes the window.
+
+## Test
+
+```bash
+./bin/Release/rgtests.exe    # exits 0 when everything passes
+```
+
+The harness is `tests/harness.h`, a dependency-free set of check macros. Every
+test is console-only and headless — no test may create a window, because CI
+runners have no interactive desktop. Tests print one line per case and a final
+`tests: N checks, M failures` summary that CI greps for; the runner exits
+non-zero when any check fails.
+
+Tests cover the parts of the program that decide what to do rather than touch the
+screen: version parsing and comparison, the fixed-timestep accumulator, the
+update decision, asset selection, and the release-payload scanner.
+
+## Versioning
+
+The version is a plain `MAJOR.MINOR.PATCH` string, released as the git tag
+`vMAJOR.MINOR.PATCH`. `PATCH` increments on every release; `MINOR` and `MAJOR`
+change when someone deliberately starts a release line by tagging it.
+
+At build time `premake5.lua` reads `ROBOTGAME_VERSION` (default `0.1.0-dev`) and
+uses it three ways:
+
+- `-DAPP_VERSION="…"` plus numeric `APP_VERSION_MAJOR/MINOR/PATCH` defines,
+  passed to every C file;
+- `build/generated/rg_build_version.h`, which the Windows resource script reads
+  (`windres` cannot expand a quoted `-D` value), giving the executable's file
+  properties the same version;
+- the string the self-updater compares against the latest release tag.
+
+So `ROBOTGAME_VERSION=0.4.2 premake5 gmake2 && make config=release_x64` produces
+a binary that reports `0.4.2` and updates itself to any newer release. A local
+build with no `ROBOTGAME_VERSION` reports `0.1.0-dev` and treats every published
+release as newer, which is what you want while testing the updater.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every pull request (and on pushes to `main`):
+
+1. **build-test** — installs the pinned premake5 and MSYS2 GCC, generates the
+   makefiles, builds Debug and Release, checks that the version string is really
+   in the executable, then runs the test runner in both configurations and
+   requires the `0 failures` summary.
+2. **auto-merge** — runs only when `build-test` succeeded on a non-draft pull
+   request and the tests reported `passed=true`. It re-checks that the PR head is
+   still the commit the tests ran on, then merges with
+   `gh pr merge <n> --squash --match-head-commit <sha>`.
+
+Both jobs use `GITHUB_TOKEN` with `contents: write`, `pull-requests: write` and
+`actions: write`. No personal access tokens and no repository secrets are
+involved.
+
+## Release pipeline
+
+`.github/workflows/release.yml` runs on pushes to `main` and on
+`workflow_dispatch` (with an optional `ref_sha` input). It:
+
+1. computes the next version from `releases/latest` (falling back to the newest
+   `v*` tag) as `PATCH + 1`, and refuses to proceed if the result would not be
+   newer;
+2. builds the Release configuration with `ROBOTGAME_VERSION` set to that version;
+3. runs the tests against the exact binary being shipped;
+4. creates a GitHub Release tagged `vX.Y.Z`, marked `--latest` so
+   `https://api.github.com/repos/MurderBot1/RobotProject/releases/latest`
+   resolves to it, attaching the executable as **`RobotGame.exe`** — a stable
+   asset name the updater depends on.
+
+**Why the auto-merge job dispatches the release.** A merge performed with the
+`GITHUB_TOKEN` does not start further workflow runs (only `workflow_dispatch` and
+`repository_dispatch` bypass that). A merge to `main` made by a person triggers
+the `push` path normally, but an auto-merge would otherwise ship nothing — so
+`ci.yml` calls `gh workflow run release.yml --ref main -f ref_sha=<merge commit>`
+after merging. The `push` trigger stays in place for merges done by hand.
+
+## Self-update
+
+On launch, `RobotGame.exe` asks
+`https://api.github.com/repos/MurderBot1/RobotProject/releases/latest` (WinHTTP,
+no external runtime), compares the tag with its baked version, and when the
+release is newer, downloads the `RobotGame.exe` asset and replaces itself:
+
+1. the download lands next to the executable as `RobotGame.exe.new-download` and
+   is checked for a `MZ` header;
+2. the running binary is renamed to `RobotGame.exe.old<pid>` — Windows permits
+   renaming a running image even though it cannot delete one;
+3. the download is moved into the original name, and the new binary is launched
+   with `--updated-from=<old path>` while the current process exits;
+4. the next launch deletes any `RobotGame.exe.old*` leftovers.
+
+Every run appends to `RobotGame.log` next to the executable, which is how an
+update that happened silently can be audited afterwards.
+
+Command-line flags, useful for testing the updater without a window:
+
+| Flag | Effect |
+| --- | --- |
+| `--update-only` | run the update check and exit without creating a window (exit codes: `0` nothing to do, `10` update applied, `11` check failed) |
+| `--no-update` | never check for updates |
+
+The check also runs on a background thread in normal windowed mode, so a slow
+network never stalls the game loop.
