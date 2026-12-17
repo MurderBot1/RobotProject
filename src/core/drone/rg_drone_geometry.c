@@ -57,9 +57,9 @@
    at the same station, so the cone is dropped clear of it. At the lens station the
    fairing's top is 5 mm below the bottom of the lens, which is what stops the
    primary feed from starting inside its own drone. */
-#define RG_DRONE_NOSE_RADIUS 0.075f
-#define RG_DRONE_NOSE_LENGTH 0.16f
-#define RG_DRONE_NOSE_DROP (-0.060f)
+#define RG_DRONE_NOSE_RADIUS 0.052f
+#define RG_DRONE_NOSE_LENGTH 0.115f
+#define RG_DRONE_NOSE_DROP (-0.078f)
 
 /* Arm section and the socket overlap at each end. 0.055 x 0.05 m is a tube that
    carries a 4.6 kg airframe's bending moment without looking like a stick, and
@@ -90,8 +90,10 @@
 #define RG_DRONE_SKID_WIDTH 0.055f
 #define RG_DRONE_SKID_THICKNESS 0.028f
 #define RG_DRONE_SKID_LENGTH 0.62f
-#define RG_DRONE_SKID_DEPTH 0.16f
-#define RG_DRONE_STRUT_SIZE 0.018f
+/* 0.10 m of leg under the deck: enough to sit the gun clear of the ground, short
+   enough that the skids do not read as landing legs of their own. */
+#define RG_DRONE_SKID_DEPTH 0.105f
+#define RG_DRONE_STRUT_SIZE 0.024f
 #define RG_DRONE_STRUT_OFFSET 0.19f
 
 /* Camera pods: a 0.05 m gimbal ball per feed with a 0.026 m lens disc on its face.
@@ -123,6 +125,7 @@
 #define RG_DRONE_SCANNER_DOME_RADIUS 0.062f
 #define RG_DRONE_SCANNER_DOME_HEIGHT 0.030f
 #define RG_DRONE_SCANNER_LENS_OFFSET 0.09f
+#define RG_DRONE_SCANNER_BASE_RADIUS 0.052f
 #define RG_DRONE_SCANNER_CHEEK_X 0.05f
 #define RG_DRONE_SCANNER_CHEEK_THICKNESS 0.016f
 #define RG_DRONE_SCANNER_CHEEK_DEPTH 0.05f
@@ -269,116 +272,223 @@ static rg_aabb geometry_bounds(const rg_drone_geometry *geometry)
 	return box;
 }
 
+/* --- authoring helpers ---
+ *
+ * The airframe is a hard-surface model written as primitives: the shell, its plates,
+ * seams, vents, fasteners, cable runs, hinges and bezels are all boxes, cylinders and
+ * cones at sizes a person would actually model. These helpers exist so each feature
+ * is one line and its dimensions are readable. */
+
+static rg_drone_part *emit_box(rg_drone_geometry *out, uint32_t material, rg_vec3 position,
+			       rg_vec3 size, rg_quat rotation)
+{
+	rg_drone_part *part = push_part(out, RG_DRONE_PART_BOX, material);
+
+	if (part) {
+		part->transform.position = position;
+		part->transform.rotation = rotation;
+		part->size = size;
+	}
+	return part;
+}
+
+static rg_drone_part *emit_box_at(rg_drone_geometry *out, uint32_t material, rg_vec3 position,
+				  rg_vec3 size)
+{
+	return emit_box(out, material, position, size, rg_quat_identity());
+}
+
+static rg_drone_part *emit_cylinder(rg_drone_geometry *out, uint32_t material, rg_vec3 position,
+				    float radius, float height)
+{
+	rg_drone_part *part = push_part(out, RG_DRONE_PART_CYLINDER, material);
+
+	if (part) {
+		part->transform.position = position;
+		part->radius = radius;
+		part->height = height;
+	}
+	return part;
+}
+
+/* A cylinder aimed along an arbitrary axis, for barrels, pivots and cable runs. */
+static rg_drone_part *emit_cyl_axis(rg_drone_geometry *out, uint32_t material, rg_vec3 position,
+				    float radius, float height, rg_vec3 axis)
+{
+	rg_drone_part *part = push_part(out, RG_DRONE_PART_CYLINDER, material);
+
+	if (part) {
+		part->transform.position = position;
+		part->transform.rotation = aim_along(axis);
+		part->radius = radius;
+		part->height = height;
+	}
+	return part;
+}
+
+static rg_drone_part *emit_cone_axis(rg_drone_geometry *out, uint32_t material, rg_vec3 position,
+				     float radius, float height, rg_vec3 axis)
+{
+	rg_drone_part *part = push_part(out, RG_DRONE_PART_CONE, material);
+
+	if (part) {
+		part->transform.position = position;
+		part->transform.rotation = aim_along(axis);
+		part->radius = radius;
+		part->height = height;
+	}
+	return part;
+}
+
+/* A row of small identical boxes, which is what vents, seams and fastener rows are. */
+static void emit_run(rg_drone_geometry *out, uint32_t material, rg_vec3 first, rg_vec3 step,
+		     rg_vec3 size, int count)
+{
+	for (int i = 0; i < count; ++i) {
+		if (!emit_box_at(out, material, rg_v3_add(first, rg_v3_scale(step, (float)i)), size)) {
+			return;
+		}
+	}
+}
+
 static void build_hull(const rg_drone *drone, rg_drone_geometry *out)
 {
 	const rg_drone_config *c = &drone->config;
-	rg_drone_part *part;
+	float hx = c->hull_half_extents.x;
+	float hy = c->hull_half_extents.y;
+	float hz = c->hull_half_extents.z;
 
-	part = push_part(out, RG_DRONE_PART_BOX, RG_DRONE_MATERIAL_HULL);
-	if (part) {
-		part->transform.position = rg_v3(0.0f, 0.0f, 0.0f);
-		part->size = rg_v3(c->hull_half_extents.x * 2.0f, c->hull_half_extents.y * 2.0f,
-				   c->hull_half_extents.z * 2.0f);
+	/* Shell: four walls around a core rather than one solid block, so the panels can
+	   stand proud of the shell and the seams between them are real geometry. */
+	emit_box_at(out, RG_DRONE_MATERIAL_HULL, rg_v3(0.0f, 0.0f, 0.0f),
+		    rg_v3(hx * 2.0f - 0.024f, hy * 2.0f, hz * 2.0f - 0.024f));
+
+	/* Side panels, 1 mm proud on each face: the seam line catches a highlight and the
+	   hull stops reading as a single slab. */
+	for (int side = -1; side <= 1; side += 2) {
+		float x = (float)side * (hx - 0.004f);
+		float z = (float)side * (hz - 0.004f);
+
+		emit_box_at(out, RG_DRONE_MATERIAL_PAINT, rg_v3(x, 0.0f, 0.0f),
+			    rg_v3(0.008f, hy * 1.30f, hz * 1.48f));
+		emit_box_at(out, RG_DRONE_MATERIAL_PAINT, rg_v3(0.0f, 0.0f, z),
+			    rg_v3(hx * 1.48f, hy * 1.30f, 0.008f));
 	}
 
-	part = push_part(out, RG_DRONE_PART_BOX, RG_DRONE_MATERIAL_ARM);
-	if (part) {
-		part->transform.position =
-			rg_v3(0.0f, -c->hull_half_extents.y - RG_DRONE_DECK_THICKNESS * 0.5f, 0.0f);
-		part->size = rg_v3(c->hull_half_extents.x * 2.0f * RG_DRONE_DECK_FOOTPRINT,
-				   RG_DRONE_DECK_THICKNESS,
-				   c->hull_half_extents.z * 2.0f * RG_DRONE_DECK_FOOTPRINT);
-	}
+	/* Upper and lower decks: machined alloy above, painted below. */
+	emit_box_at(out, RG_DRONE_MATERIAL_ALLOY, rg_v3(0.0f, hy - 0.006f, 0.0f),
+		    rg_v3(hx * 1.52f, 0.014f, hz * 1.52f));
+	emit_box_at(out, RG_DRONE_MATERIAL_PAINT, rg_v3(0.0f, -hy + 0.006f, 0.0f),
+		    rg_v3(hx * 1.30f, 0.012f, hz * 1.30f));
 
-	/* A raised avionics deck on top of the shell: it breaks the flat lid into two
-	   planes and gives the scanner something to sit on instead of floating. */
-	part = push_part(out, RG_DRONE_PART_BOX, RG_DRONE_MATERIAL_ARM);
-	if (part) {
-		part->transform.position =
-			rg_v3(0.0f, c->hull_half_extents.y + RG_DRONE_TOP_DECK_HEIGHT * 0.5f, 0.0f);
-		part->size = rg_v3(c->hull_half_extents.x * 2.0f * RG_DRONE_TOP_DECK_INSET,
-				   RG_DRONE_TOP_DECK_HEIGHT,
-				   c->hull_half_extents.z * 2.0f * RG_DRONE_TOP_DECK_INSET);
-	}
-
-	/* Four corner chamfers, each a flat rotated 45 degrees about Y so it cuts the
-	   sharp vertical corner and catches the key light along the diagonal. */
+	/* Chamfered vertical corners: a 45-degree strip per corner, which is what makes a
+	   box read as machined rather than extruded. */
 	for (int corner = 0; corner < 4; ++corner) {
 		float sign_x = (corner & 1) ? 1.0f : -1.0f;
 		float sign_z = (corner & 2) ? 1.0f : -1.0f;
 		float reach = RG_DRONE_CHAMFER * 0.7071f;
 
-		part = push_part(out, RG_DRONE_PART_BOX, RG_DRONE_MATERIAL_HULL);
-		if (!part) {
-			break;
-		}
-		part->transform.position =
-			rg_v3(sign_x * (c->hull_half_extents.x - reach), 0.0f,
-			      sign_z * (c->hull_half_extents.z - reach));
-		part->transform.rotation =
-			rg_quat_axis_angle(rg_v3(0.0f, 1.0f, 0.0f),
-					   (sign_x * sign_z > 0.0f ? -1.0f : 1.0f) * RG_PI * 0.25f);
-		/* Slightly taller than the shell so it cannot z-fight with it, and long
-		   enough that its ends bury inside the shell's face. */
-		part->size = rg_v3(0.012f, c->hull_half_extents.y * 2.0f + 0.002f,
-				   RG_DRONE_CHAMFER * 1.42f);
+		emit_box(out, RG_DRONE_MATERIAL_ALLOY,
+			 rg_v3(sign_x * (hx - reach), 0.0f, sign_z * (hz - reach)),
+			 rg_v3(0.010f, hy * 2.0f + 0.001f, RG_DRONE_CHAMFER * 1.42f),
+			 rg_quat_axis_angle(rg_v3(0.0f, 1.0f, 0.0f),
+					    (sign_x * sign_z > 0.0f ? -1.0f : 1.0f) * RG_PI * 0.25f));
 	}
 
-	/* Base at the hull's front face, tip forward: the from-to quaternion maps local
-	   +Y to -Z, which puts the cone's -Y base against the hull. It is a chin fairing
-	   rather than an axial nose: the forward camera pod sits on the centreline at the
-	   same station, and an axial cone would swallow its lens. */
-	part = push_part(out, RG_DRONE_PART_CONE, RG_DRONE_MATERIAL_HULL);
-	if (part) {
-		part->transform.position =
-			rg_v3(0.0f, RG_DRONE_NOSE_DROP,
-			      -c->hull_half_extents.z - RG_DRONE_NOSE_LENGTH * 0.5f);
-		part->transform.rotation = aim_along(rg_v3(0.0f, 0.0f, -1.0f));
-		part->radius = RG_DRONE_NOSE_RADIUS;
-		part->height = RG_DRONE_NOSE_LENGTH;
+	/* Panel seams: two vertical hairlines per side, inset in dark rubber. */
+	for (int side = -1; side <= 1; side += 2) {
+		for (int seam = -1; seam <= 1; seam += 2) {
+			emit_box_at(out, RG_DRONE_MATERIAL_RUBBER,
+				    rg_v3((float)side * (hx + 0.001f), 0.0f,
+					  (float)seam * hz * 0.30f),
+				    rg_v3(0.004f, hy * 1.10f, 0.004f));
+		}
 	}
+
+	/* Cooling vents on both flanks: six slats each, recessed dark. */
+	for (int side = -1; side <= 1; side += 2) {
+		emit_run(out, RG_DRONE_MATERIAL_RUBBER,
+			 rg_v3((float)side * (hx + 0.002f), hy * 0.34f, -0.052f),
+			 rg_v3(0.0f, 0.0f, 0.019f), rg_v3(0.004f, 0.013f, 0.010f), 6);
+	}
+
+	/* Fasteners round the top deck. Eight 4 mm heads, which is what tells the eye the
+	   deck is a removable plate. */
+	{
+		float fx = hx * 0.70f;
+		float fz = hz * 0.70f;
+
+		for (int corner = 0; corner < 4; ++corner) {
+			float sign_x = (corner & 1) ? 1.0f : -1.0f;
+			float sign_z = (corner & 2) ? 1.0f : -1.0f;
+
+			emit_cylinder(out, RG_DRONE_MATERIAL_ALLOY,
+				      rg_v3(sign_x * fx, hy + 0.001f, sign_z * fz), 0.0045f,
+				      0.004f);
+			emit_cylinder(out, RG_DRONE_MATERIAL_ALLOY,
+				      rg_v3(sign_x * fx, hy + 0.001f, sign_z * fz * 0.34f),
+				      0.0045f, 0.004f);
+		}
+	}
+
+	/* Chin fairing: a chin, not an axial nose, so the forward camera pod clears it. */
+	emit_cone_axis(out, RG_DRONE_MATERIAL_PAINT,
+		       rg_v3(0.0f, RG_DRONE_NOSE_DROP, -hz - RG_DRONE_NOSE_LENGTH * 0.5f),
+		       RG_DRONE_NOSE_RADIUS, RG_DRONE_NOSE_LENGTH, rg_v3(0.0f, 0.0f, -1.0f));
+
+	/* Sensor blister and its cable run along the top plate. */
+	{
+		rg_drone_part *part = push_part(out, RG_DRONE_PART_SPHERE,
+						RG_DRONE_MATERIAL_ALLOY);
+
+		if (part) {
+			part->transform.position = rg_v3(0.0f, hy * 0.55f, hz * 0.62f);
+			part->size = rg_v3(0.022f, 0.022f, 0.022f);
+		}
+	}
+	emit_cyl_axis(out, RG_DRONE_MATERIAL_RUBBER, rg_v3(hx * 0.42f, hy + 0.004f, -hz * 0.20f),
+		      0.0035f, hz * 0.70f, rg_v3(0.0f, 0.0f, -1.0f));
+	emit_cyl_axis(out, RG_DRONE_MATERIAL_RUBBER,
+		      rg_v3(-hx * 0.42f, hy + 0.004f, hz * 0.10f), 0.0035f, hz * 0.55f,
+		      rg_v3(0.0f, 0.0f, 1.0f));
 }
 
-static void build_arms(rg_drone_geometry *out)
+static void build_arms(const rg_drone *drone, rg_drone_geometry *out)
 {
+	const rg_drone_config *c = &drone->config;
 	int index;
 
 	for (index = 0; index < RG_DRONE_ROTOR_COUNT; ++index) {
-		rg_vec3 hub = out->rotor_hubs[index];
+		rg_vec3 hub = hub_of(c, index);
 		rg_vec3 root = rg_v3(hub.x * RG_DRONE_ARM_ROOT_FRACTION, 0.0f,
 				     hub.z * RG_DRONE_ARM_ROOT_FRACTION);
 		rg_vec3 spine = rg_v3(hub.x - root.x, 0.0f, hub.z - root.z);
-		rg_drone_part *part;
+		float length = rg_v3_length(spine);
+		rg_quat yaw = rg_quat_axis_angle(rg_v3(0.0f, 1.0f, 0.0f), atan2f(spine.x, spine.z));
+		rg_vec3 mid = rg_v3((root.x + hub.x) * 0.5f, RG_DRONE_ARM_HEIGHT_OFFSET,
+				    (root.z + hub.z) * 0.5f);
 
-		/* Local +Z is the box's long axis and a yaw of atan2(x, z) maps it onto the
-		   root-to-hub diagonal, which is the only rotation an arm needs. */
-		part = push_part(out, RG_DRONE_PART_BOX, RG_DRONE_MATERIAL_ARM);
-		if (part) {
-			part->transform.position =
-				rg_v3((root.x + hub.x) * 0.5f, RG_DRONE_ARM_HEIGHT_OFFSET,
-				      (root.z + hub.z) * 0.5f);
-			part->transform.rotation =
-				rg_quat_axis_angle(rg_v3(0.0f, 1.0f, 0.0f), atan2f(spine.x, spine.z));
-			part->size = rg_v3(RG_DRONE_ARM_WIDTH, RG_DRONE_ARM_HEIGHT,
-					   rg_v3_length(spine) + RG_DRONE_ARM_SOCKET);
-		}
+		/* The arm proper, then a gusset where it leaves the hull: the taper is what
+		   stops a thin bar meeting a fat motor in a mush. */
+		emit_box(out, RG_DRONE_MATERIAL_ARM, mid,
+			 rg_v3(RG_DRONE_ARM_WIDTH, RG_DRONE_ARM_HEIGHT,
+			       length + RG_DRONE_ARM_SOCKET),
+			 yaw);
+		emit_box(out, RG_DRONE_MATERIAL_ARM,
+			 rg_v3_add(mid, rg_v3_scale(rg_v3_normalize(spine),
+						    -(length * 0.5f - RG_DRONE_ARM_SOCKET))),
+			 rg_v3(RG_DRONE_ARM_WIDTH * 1.45f, RG_DRONE_ARM_HEIGHT * 1.30f, 0.075f),
+			 yaw);
 
-		part = push_part(out, RG_DRONE_PART_CYLINDER, RG_DRONE_MATERIAL_ARM);
-		if (part) {
-			part->transform.position = hub;
-			part->radius = RG_DRONE_NACELLE_RADIUS;
-			part->height = RG_DRONE_NACELLE_HEIGHT;
-		}
+		/* Cable run along the underside of the arm, in rubber. */
+		emit_cyl_axis(out, RG_DRONE_MATERIAL_RUBBER,
+			      rg_v3(mid.x, mid.y - RG_DRONE_ARM_HEIGHT * 0.62f, mid.z), 0.0045f,
+			      length * 0.78f, rg_v3_normalize(spine));
 
-		/* A cap on the bell: without it the motor reads as a bare tube and the blades
-		   look like they are stuck on at random. */
-		part = push_part(out, RG_DRONE_PART_CYLINDER, RG_DRONE_MATERIAL_ROTOR);
-		if (part) {
-			part->transform.position =
-				rg_v3(hub.x, hub.y + RG_DRONE_NACELLE_HEIGHT * 0.5f + 0.004f, hub.z);
-			part->radius = RG_DRONE_NACELLE_RADIUS * 0.55f;
-			part->height = 0.010f;
-		}
+		/* A mounting collar where the arm lands on the motor. */
+		emit_cylinder(out, RG_DRONE_MATERIAL_ALLOY,
+			      rg_v3(hub.x, hub.y - RG_DRONE_NACELLE_HEIGHT * 0.5f - 0.004f, hub.z),
+			      RG_DRONE_NACELLE_RADIUS * 0.85f, 0.010f);
 	}
 }
 
@@ -388,26 +498,48 @@ static void build_rotors(const rg_drone *drone, rg_drone_geometry *out)
 
 	for (index = 0; index < RG_DRONE_ROTOR_COUNT; ++index) {
 		float spin = rotor_spin_sign(index);
-		int blade;
+		rg_vec3 hub = hub_of(&drone->config, index);
 
-		for (blade = 0; blade < 2; ++blade) {
-			rg_drone_part *part =
-				push_part(out, RG_DRONE_PART_BOX, RG_DRONE_MATERIAL_ROTOR);
+		/* Motor bell, its anodised ring and the hub cap. */
+		emit_cylinder(out, RG_DRONE_MATERIAL_ARM, hub, RG_DRONE_NACELLE_RADIUS,
+			      RG_DRONE_NACELLE_HEIGHT);
+		emit_cylinder(out, RG_DRONE_MATERIAL_ALLOY,
+			      rg_v3(hub.x, hub.y + RG_DRONE_NACELLE_HEIGHT * 0.34f, hub.z),
+			      RG_DRONE_NACELLE_RADIUS * 1.06f, 0.010f);
+		emit_cylinder(out, RG_DRONE_MATERIAL_ROTOR,
+			      rg_v3(hub.x, hub.y + RG_DRONE_NACELLE_HEIGHT * 0.5f + 0.006f, hub.z),
+			      RG_DRONE_NACELLE_RADIUS * 0.58f, 0.012f);
+
+		for (int blade = 0; blade < 2; ++blade) {
+			float phase = spin * drone->state.rotor_angle[index] +
+				      (float)blade * RG_HALF_PI;
+			rg_quat rotation = rg_quat_axis_angle(rg_v3(0.0f, 1.0f, 0.0f), phase);
+			rg_drone_part *part = push_part(out, RG_DRONE_PART_BOX,
+							RG_DRONE_MATERIAL_ROTOR);
 
 			if (!part) {
 				return;
 			}
-
-			/* The spin is the part transform, so the renderer only has to draw what
-			   the flight model's accumulated rotor_angle says. */
 			part->transform.position =
-				rg_v3_add(out->rotor_hubs[index], rg_v3(0.0f, RG_DRONE_BLADE_LIFT, 0.0f));
-			part->transform.rotation = rg_quat_axis_angle(
-				rg_v3(0.0f, 1.0f, 0.0f),
-				spin * drone->state.rotor_angle[index] + (float)blade * RG_HALF_PI);
+				rg_v3(hub.x, hub.y + RG_DRONE_BLADE_LIFT, hub.z);
+			part->transform.rotation = rotation;
 			part->size = rg_v3(RG_DRONE_BLADE_RADIUS * 2.0f, RG_DRONE_BLADE_THICKNESS,
 					   RG_DRONE_BLADE_CHORD);
 			part->rotor = (int8_t)index;
+
+			/* Blade root: a thicker shank where it leaves the hub, which reads as a
+			   bolted joint instead of a stick laid across a can. */
+			part = push_part(out, RG_DRONE_PART_BOX, RG_DRONE_MATERIAL_ROTOR);
+			if (!part) {
+				return;
+			}
+			part->transform.position = rg_v3(
+				hub.x + cosf(phase) * RG_DRONE_NACELLE_RADIUS * 0.55f,
+				hub.y + RG_DRONE_BLADE_LIFT,
+				hub.z + sinf(phase) * RG_DRONE_NACELLE_RADIUS * 0.55f);
+			part->transform.rotation = rotation;
+			part->size = rg_v3(RG_DRONE_NACELLE_RADIUS * 1.1f, RG_DRONE_BLADE_THICKNESS,
+					   0.026f);
 		}
 	}
 }
@@ -422,27 +554,37 @@ static void build_landing_gear(const rg_drone *drone, rg_drone_geometry *out)
 
 	for (side = -1; side <= 1; side += 2) {
 		float x = (float)side * RG_DRONE_SKID_HALF_SPAN;
-		rg_drone_part *part;
 
-		part = push_part(out, RG_DRONE_PART_BOX, RG_DRONE_MATERIAL_ARM);
-		if (part) {
-			part->transform.position = rg_v3(x, skid_y, 0.0f);
-			part->size = rg_v3(RG_DRONE_SKID_WIDTH, RG_DRONE_SKID_THICKNESS,
-					   RG_DRONE_SKID_LENGTH);
+		/* The skid tube, a painted cuff at each end and rubber pads underneath. */
+		emit_box_at(out, RG_DRONE_MATERIAL_ARM, rg_v3(x, skid_y, 0.0f),
+			    rg_v3(RG_DRONE_SKID_WIDTH, RG_DRONE_SKID_THICKNESS,
+				  RG_DRONE_SKID_LENGTH));
+		emit_box_at(out, RG_DRONE_MATERIAL_PAINT,
+			    rg_v3(x, skid_y, -RG_DRONE_SKID_LENGTH * 0.34f),
+			    rg_v3(RG_DRONE_SKID_WIDTH * 1.12f, RG_DRONE_SKID_THICKNESS * 1.10f,
+				  0.055f));
+		for (int pad = -1; pad <= 1; pad += 2) {
+			emit_box_at(out, RG_DRONE_MATERIAL_RUBBER,
+				    rg_v3(x, skid_y - RG_DRONE_SKID_THICKNESS * 0.5f - 0.003f,
+					  (float)pad * RG_DRONE_SKID_LENGTH * 0.34f),
+				    rg_v3(RG_DRONE_SKID_WIDTH * 0.86f, 0.006f, 0.075f));
 		}
 
 		for (int end = 0; end < 2; ++end) {
 			float z = end == 0 ? -RG_DRONE_STRUT_OFFSET : RG_DRONE_STRUT_OFFSET;
+			float mid_y = (strut_top + strut_bottom) * 0.5f;
+			float height = strut_top - strut_bottom;
 
-			part = push_part(out, RG_DRONE_PART_BOX, RG_DRONE_MATERIAL_ARM);
-			if (!part) {
-				return;
-			}
-			/* Struts span the deck plate's underside to the skid's top face, so the
-			   frame is one closed shape with no floating gap. */
-			part->transform.position = rg_v3(x, (strut_top + strut_bottom) * 0.5f, z);
-			part->size = rg_v3(RG_DRONE_STRUT_SIZE, strut_top - strut_bottom,
-					   RG_DRONE_STRUT_SIZE);
+			emit_cyl_axis(out, RG_DRONE_MATERIAL_ARM, rg_v3(x, mid_y, z),
+				      RG_DRONE_STRUT_SIZE * 0.5f, height, rg_v3(0.0f, 1.0f, 0.0f));
+			/* Hinge hardware at both ends: small enough to read as a fitting and not
+			   as a white block on a stick. */
+			emit_cyl_axis(out, RG_DRONE_MATERIAL_ALLOY,
+				      rg_v3(x, strut_top - 0.007f, z), RG_DRONE_STRUT_SIZE * 0.72f,
+				      0.012f, rg_v3(1.0f, 0.0f, 0.0f));
+			emit_cyl_axis(out, RG_DRONE_MATERIAL_ALLOY,
+				      rg_v3(x, strut_bottom + 0.006f, z),
+				      RG_DRONE_STRUT_SIZE * 0.66f, 0.011f, rg_v3(1.0f, 0.0f, 0.0f));
 		}
 	}
 }
@@ -457,177 +599,196 @@ static void build_cameras(rg_drone_geometry *out)
 		rg_vec3 lens = rg_v3_add(mount, rg_v3_scale(boresight, RG_DRONE_POD_LENS_OFFSET));
 		rg_drone_part *part;
 
-		out->camera_lens[index] = lens;
+		/* Bracket, housing, bezel, glass: four parts, so a sensor reads as an
+		   instrument and not as another motor can. */
+		emit_box(out, RG_DRONE_MATERIAL_ARM,
+			 rg_v3_add(mount, rg_v3_scale(boresight, -RG_DRONE_POD_LENGTH * 0.55f)),
+			 rg_v3(0.030f, 0.014f, 0.020f),
+			 aim_along(rg_v3(boresight.x, 0.0f, boresight.z)));
 
-		/* Both pod and lens carry the camera index so a feed can be hidden with its
-		   hardware, which is what the index is for; the modules never gate them. */
-		part = push_part(out, RG_DRONE_PART_CYLINDER, RG_DRONE_MATERIAL_ARM);
-		if (part) {
-			part->transform.position = mount;
-			part->transform.rotation = aim_along(boresight);
-			part->radius = RG_DRONE_POD_RADIUS;
-			part->height = RG_DRONE_POD_LENGTH;
-			part->camera_index = (uint8_t)index;
+		part = push_part(out, RG_DRONE_PART_CYLINDER, RG_DRONE_MATERIAL_PAINT);
+		if (!part) {
+			return;
 		}
+		part->transform.position = mount;
+		part->transform.rotation = aim_along(boresight);
+		part->radius = RG_DRONE_POD_RADIUS;
+		part->height = RG_DRONE_POD_LENGTH;
+		part->camera_index = (uint8_t)index;
+
+		part = push_part(out, RG_DRONE_PART_CYLINDER, RG_DRONE_MATERIAL_ALLOY);
+		if (!part) {
+			return;
+		}
+		part->transform.position = rg_v3_add(
+			mount, rg_v3_scale(boresight, RG_DRONE_POD_LENGTH * 0.5f - 0.002f));
+		part->transform.rotation = aim_along(boresight);
+		part->radius = RG_DRONE_POD_RADIUS * 0.92f;
+		part->height = 0.008f;
+		part->camera_index = (uint8_t)index;
 
 		part = push_part(out, RG_DRONE_PART_CYLINDER, RG_DRONE_MATERIAL_LENS);
-		if (part) {
-			part->transform.position = lens;
-			part->transform.rotation = aim_along(boresight);
-			part->radius = RG_DRONE_POD_LENS_RADIUS;
-			part->height = RG_DRONE_POD_LENS_THICKNESS;
-			part->camera_index = (uint8_t)index;
+		if (!part) {
+			return;
 		}
+		part->transform.position = lens;
+		part->transform.rotation = aim_along(boresight);
+		part->radius = RG_DRONE_POD_LENS_RADIUS;
+		part->height = RG_DRONE_POD_LENS_THICKNESS;
+		part->camera_index = (uint8_t)index;
+
+		out->camera_lens[index] = lens;
 	}
 }
 
 static void build_lamps(const rg_drone *drone, rg_drone_geometry *out)
 {
 	const rg_drone_config *c = &drone->config;
-	int index;
 
-	for (index = 0; index < RG_DRONE_ROTOR_COUNT; ++index) {
-		float x = (index & 1) ? 1.0f : -1.0f;
-		float z = index < 2 ? -1.0f : 1.0f;
-		rg_drone_part *part = push_part(out, RG_DRONE_PART_SPHERE, RG_DRONE_MATERIAL_GLOW);
+	/* Four indicator beads in their own recessed sockets, one per corner: they are the
+	   only saturated thing on the machine, so they have to be small and deliberate. */
+	for (int corner = 0; corner < 4; ++corner) {
+		float sign_x = (corner & 1) ? 1.0f : -1.0f;
+		float sign_z = (corner & 2) ? 1.0f : -1.0f;
+		rg_vec3 at = rg_v3(sign_x * (c->hull_half_extents.x - RG_DRONE_LAMP_INSET),
+				   c->hull_half_extents.y - RG_DRONE_LAMP_SINK,
+				   sign_z * (c->hull_half_extents.z - RG_DRONE_LAMP_INSET));
+		rg_drone_part *part;
 
+		emit_cylinder(out, RG_DRONE_MATERIAL_RUBBER,
+			      rg_v3(at.x, at.y - 0.002f, at.z), RG_DRONE_LAMP_RADIUS * 1.6f, 0.004f);
+		part = push_part(out, RG_DRONE_PART_SPHERE, RG_DRONE_MATERIAL_GLOW);
 		if (!part) {
 			return;
 		}
-
-		part->transform.position =
-			rg_v3(x * (c->hull_half_extents.x - RG_DRONE_LAMP_INSET),
-			      c->hull_half_extents.y - RG_DRONE_LAMP_SINK,
-			      z * (c->hull_half_extents.z - RG_DRONE_LAMP_INSET));
-		part->size = rg_v3_splat(RG_DRONE_LAMP_RADIUS);
-		part->radius = RG_DRONE_LAMP_RADIUS;
+		part->transform.position = at;
+		part->size = rg_v3(RG_DRONE_LAMP_RADIUS, RG_DRONE_LAMP_RADIUS,
+				   RG_DRONE_LAMP_RADIUS);
 	}
 }
 
 static void build_scanner(const rg_drone *drone, rg_drone_geometry *out)
 {
 	const rg_vec3 base = drone->config.scanner_mount;
-	rg_drone_part *part;
-	int side;
+	float drum_y = base.y + RG_DRONE_SCANNER_DRUM_RISE;
 
 	out->scanner_lens = rg_v3_add(base, rg_v3(0.0f, 0.0f, -RG_DRONE_SCANNER_LENS_OFFSET));
 
-	part = push_part(out, RG_DRONE_PART_CYLINDER, RG_DRONE_MATERIAL_HULL);
-	if (part) {
-		part->transform.position =
-			rg_v3_add(base, rg_v3(0.0f, RG_DRONE_SCANNER_DRUM_RISE, 0.0f));
-		part->radius = RG_DRONE_SCANNER_DRUM_RADIUS;
-		part->height = RG_DRONE_SCANNER_DRUM_HEIGHT;
-		part->requires = RG_DRONE_MODULE_SCANNER;
-	}
+	/* Turntable and its collar: the drum must sit on something, or it floats. */
+	emit_cylinder(out, RG_DRONE_MATERIAL_ARM, base, RG_DRONE_SCANNER_BASE_RADIUS, 0.012f);
+	emit_cylinder(out, RG_DRONE_MATERIAL_ALLOY,
+		      rg_v3(base.x, base.y + 0.010f, base.z), RG_DRONE_SCANNER_BASE_RADIUS * 0.86f,
+		      0.010f);
 
-	part = push_part(out, RG_DRONE_PART_CYLINDER, RG_DRONE_MATERIAL_LENS);
-	if (part) {
-		part->transform.position =
-			rg_v3_add(base, rg_v3(0.0f, RG_DRONE_SCANNER_BAND_RISE, 0.0f));
-		part->radius = RG_DRONE_SCANNER_BAND_RADIUS;
-		part->height = RG_DRONE_SCANNER_BAND_HEIGHT;
-		part->requires = RG_DRONE_MODULE_SCANNER;
-	}
+	/* Drum body. */
+	emit_cylinder(out, RG_DRONE_MATERIAL_PAINT, rg_v3(base.x, drum_y, base.z),
+		      RG_DRONE_SCANNER_DRUM_RADIUS, RG_DRONE_SCANNER_DRUM_HEIGHT);
 
-	/* Dome cap: a drum with a flat lid has no top, so the eye reads it as a bin. */
-	part = push_part(out, RG_DRONE_PART_CONE, RG_DRONE_MATERIAL_ARM);
-	if (part) {
-		part->transform.position =
-			rg_v3_add(base, rg_v3(0.0f, RG_DRONE_SCANNER_DRUM_RISE +
-							    RG_DRONE_SCANNER_DRUM_HEIGHT * 0.5f +
-							    RG_DRONE_SCANNER_DOME_HEIGHT * 0.5f,
-					      0.0f));
-		part->radius = RG_DRONE_SCANNER_DOME_RADIUS;
-		part->height = RG_DRONE_SCANNER_DOME_HEIGHT;
-		part->requires = RG_DRONE_MODULE_SCANNER;
-	}
+	/* Glass window band high on the drum, framed by two alloy rings. */
+	emit_cylinder(out, RG_DRONE_MATERIAL_ALLOY,
+		      rg_v3(base.x, drum_y + RG_DRONE_SCANNER_BAND_RISE - 0.016f, base.z),
+		      RG_DRONE_SCANNER_BAND_RADIUS, 0.008f);
+	emit_cylinder(out, RG_DRONE_MATERIAL_LENS,
+		      rg_v3(base.x, drum_y + RG_DRONE_SCANNER_BAND_RISE, base.z),
+		      RG_DRONE_SCANNER_BAND_RADIUS, RG_DRONE_SCANNER_BAND_HEIGHT);
+	emit_cylinder(out, RG_DRONE_MATERIAL_ALLOY,
+		      rg_v3(base.x, drum_y + RG_DRONE_SCANNER_BAND_RISE + 0.016f, base.z),
+		      RG_DRONE_SCANNER_BAND_RADIUS, 0.008f);
 
-	for (side = -1; side <= 1; side += 2) {
-		part = push_part(out, RG_DRONE_PART_BOX, RG_DRONE_MATERIAL_ARM);
-		if (!part) {
-			return;
+	/* Dome, its seam and the antenna with an emissive tip. */
+	emit_cone_axis(out, RG_DRONE_MATERIAL_PAINT,
+		       rg_v3(base.x, drum_y + RG_DRONE_SCANNER_DRUM_HEIGHT * 0.5f +
+					     RG_DRONE_SCANNER_DOME_HEIGHT * 0.5f,
+			     base.z),
+		       RG_DRONE_SCANNER_DOME_RADIUS, RG_DRONE_SCANNER_DOME_HEIGHT,
+		       rg_v3(0.0f, 1.0f, 0.0f));
+	emit_cyl_axis(out, RG_DRONE_MATERIAL_ALLOY,
+		      rg_v3(base.x + RG_DRONE_SCANNER_ANTENNA_X,
+			    drum_y + RG_DRONE_SCANNER_DRUM_HEIGHT * 0.5f +
+				    RG_DRONE_SCANNER_ANTENNA_HEIGHT * 0.5f,
+			    base.z),
+		      RG_DRONE_SCANNER_ANTENNA_RADIUS, RG_DRONE_SCANNER_ANTENNA_HEIGHT,
+		      rg_v3(0.0f, 1.0f, 0.0f));
+	{
+		rg_drone_part *part = push_part(out, RG_DRONE_PART_SPHERE, RG_DRONE_MATERIAL_GLOW);
+
+		if (part) {
+			part->transform.position =
+				rg_v3(base.x + RG_DRONE_SCANNER_ANTENNA_X,
+				      drum_y + RG_DRONE_SCANNER_DRUM_HEIGHT * 0.5f +
+					      RG_DRONE_SCANNER_ANTENNA_HEIGHT + 0.004f,
+				      base.z);
+			part->size = rg_v3(0.006f, 0.006f, 0.006f);
 		}
-		part->transform.position = rg_v3(base.x + (float)side * RG_DRONE_SCANNER_CHEEK_X,
-						 base.y - RG_DRONE_SCANNER_CHEEK_DROP, base.z);
-		part->size = rg_v3(RG_DRONE_SCANNER_CHEEK_THICKNESS,
-				   RG_DRONE_SCANNER_CHEEK_HEIGHT, RG_DRONE_SCANNER_CHEEK_DEPTH);
-		part->requires = RG_DRONE_MODULE_SCANNER;
 	}
 
-	part = push_part(out, RG_DRONE_PART_CYLINDER, RG_DRONE_MATERIAL_ARM);
-	if (part) {
-		part->transform.position =
-			rg_v3(base.x + RG_DRONE_SCANNER_ANTENNA_X,
-			      base.y + RG_DRONE_SCANNER_DRUM_RISE + RG_DRONE_SCANNER_DRUM_HEIGHT * 0.5f +
-				      RG_DRONE_SCANNER_ANTENNA_HEIGHT * 0.5f,
-			      base.z);
-		part->radius = RG_DRONE_SCANNER_ANTENNA_RADIUS;
-		part->height = RG_DRONE_SCANNER_ANTENNA_HEIGHT;
-		part->requires = RG_DRONE_MODULE_SCANNER;
+	/* Three emitter ports on the drum's forward face. */
+	for (int port = -1; port <= 1; ++port) {
+		emit_cyl_axis(out, RG_DRONE_MATERIAL_LENS,
+			      rg_v3(base.x + (float)port * 0.026f, drum_y - 0.006f,
+				    base.z - RG_DRONE_SCANNER_DRUM_RADIUS),
+			      0.009f, 0.010f, rg_v3(0.0f, 0.0f, -1.0f));
+	}
+
+	/* Gimbal cheeks tying the drum to the hull. */
+	for (int side = -1; side <= 1; side += 2) {
+		emit_box_at(out, RG_DRONE_MATERIAL_ARM,
+			    rg_v3(base.x + (float)side * RG_DRONE_SCANNER_CHEEK_X,
+				  base.y - RG_DRONE_SCANNER_CHEEK_DROP, base.z),
+			    rg_v3(RG_DRONE_SCANNER_CHEEK_THICKNESS,
+				  RG_DRONE_SCANNER_CHEEK_HEIGHT, RG_DRONE_SCANNER_CHEEK_DEPTH));
 	}
 }
 
 static void build_turret(const rg_drone *drone, rg_drone_geometry *out)
 {
 	const rg_vec3 base = drone->config.turret_mount;
-	rg_quat forward = aim_along(rg_v3(0.0f, 0.0f, -1.0f));
-	float muzzle_y = base.y - RG_DRONE_TURRET_MUZZLE_DROP;
-	float brake_front = base.z - RG_DRONE_TURRET_MUZZLE_REACH;
+	rg_vec3 forward = rg_v3(0.0f, 0.0f, -1.0f);
+	float brake_front = base.z - RG_DRONE_MUZZLE_REACH;
 	float brake_rear = brake_front + RG_DRONE_TURRET_BRAKE_LENGTH;
 	float barrel_rear = base.z - RG_DRONE_TURRET_YOKE * 0.5f;
-	rg_drone_part *part;
 
-	out->muzzle = rg_v3(base.x, muzzle_y, brake_front);
+	out->muzzle = rg_v3(base.x, base.y, brake_front);
 
-	part = push_part(out, RG_DRONE_PART_BOX, RG_DRONE_MATERIAL_TURRET);
-	if (part) {
-		part->transform.position = base;
-		part->size = rg_v3(RG_DRONE_TURRET_YOKE, RG_DRONE_TURRET_YOKE_HEIGHT,
-				   RG_DRONE_TURRET_YOKE);
-		part->requires = RG_DRONE_MODULE_TURRET;
-	}
-
-	part = push_part(out, RG_DRONE_PART_BOX, RG_DRONE_MATERIAL_TURRET);
-	if (part) {
-		part->transform.position = rg_v3(base.x, base.y, base.z + RG_DRONE_TURRET_MAGAZINE_Z);
-		part->size = rg_v3(RG_DRONE_TURRET_MAGAZINE, RG_DRONE_TURRET_MAGAZINE,
-				   RG_DRONE_TURRET_MAGAZINE_DEPTH);
-		part->requires = RG_DRONE_MODULE_TURRET;
-	}
-
-	/* Yoke cheeks: the barrel has to hang in a cradle, or the module still reads as a
-	   box with a stick poking out of it. */
+	/* Cradle: a yoke box, two cheeks, and the elevation pivot that runs between them. */
+	emit_box_at(out, RG_DRONE_MATERIAL_TURRET, base,
+		    rg_v3(RG_DRONE_TURRET_YOKE, RG_DRONE_TURRET_YOKE_HEIGHT,
+			  RG_DRONE_TURRET_YOKE));
 	for (int side = -1; side <= 1; side += 2) {
-		part = push_part(out, RG_DRONE_PART_BOX, RG_DRONE_MATERIAL_ARM);
-		if (!part) {
-			return;
-		}
-		part->transform.position =
-			rg_v3(base.x + (float)side * RG_DRONE_TURRET_YOKE * 0.5f, muzzle_y,
-			      base.z - 0.010f);
-		part->size = rg_v3(0.014f, RG_DRONE_TURRET_YOKE_HEIGHT * 0.9f, 0.055f);
-		part->requires = RG_DRONE_MODULE_TURRET;
+		emit_box_at(out, RG_DRONE_MATERIAL_ARM,
+			    rg_v3(base.x + (float)side * RG_DRONE_TURRET_YOKE * 0.5f, base.y,
+				  base.z - 0.010f),
+			    rg_v3(0.014f, RG_DRONE_TURRET_YOKE_HEIGHT * 0.9f, 0.055f));
+	}
+	emit_cyl_axis(out, RG_DRONE_MATERIAL_ALLOY, rg_v3(base.x, base.y, base.z - 0.010f),
+		      0.011f, RG_DRONE_TURRET_YOKE * 1.16f, rg_v3(1.0f, 0.0f, 0.0f));
+
+	/* Magazine block behind the cradle, with two rounds of belt showing. */
+	emit_box_at(out, RG_DRONE_MATERIAL_TURRET,
+		    rg_v3(base.x, base.y, base.z + RG_DRONE_TURRET_MAGAZINE_Z),
+		    rg_v3(RG_DRONE_TURRET_MAGAZINE, RG_DRONE_TURRET_MAGAZINE,
+			  RG_DRONE_TURRET_MAGAZINE_DEPTH));
+	for (int link = 0; link < 2; ++link) {
+		emit_box_at(out, RG_DRONE_MATERIAL_ALLOY,
+			    rg_v3(base.x, base.y - RG_DRONE_TURRET_MAGAZINE * 0.5f - 0.006f,
+				  base.z + RG_DRONE_TURRET_MAGAZINE_Z + 0.010f * (float)link),
+			    rg_v3(0.030f, 0.010f, 0.024f));
 	}
 
-	part = push_part(out, RG_DRONE_PART_CYLINDER, RG_DRONE_MATERIAL_TURRET);
-	if (part) {
-		part->transform.position =
-			rg_v3(base.x, muzzle_y, (barrel_rear + brake_rear) * 0.5f);
-		part->transform.rotation = forward;
-		part->radius = RG_DRONE_TURRET_BARREL_RADIUS;
-		part->height = barrel_rear - brake_rear;
-		part->requires = RG_DRONE_MODULE_TURRET;
-	}
-
-	part = push_part(out, RG_DRONE_PART_CYLINDER, RG_DRONE_MATERIAL_TURRET);
-	if (part) {
-		part->transform.position =
-			rg_v3(base.x, muzzle_y, brake_front + RG_DRONE_TURRET_BRAKE_LENGTH * 0.5f);
-		part->transform.rotation = forward;
-		part->radius = RG_DRONE_TURRET_BRAKE_RADIUS;
-		part->height = RG_DRONE_TURRET_BRAKE_LENGTH;
-		part->requires = RG_DRONE_MODULE_TURRET;
+	/* Barrel, its shroud and the muzzle brake with cut slots. */
+	emit_cyl_axis(out, RG_DRONE_MATERIAL_TURRET,
+		      rg_v3(base.x, base.y, (barrel_rear + brake_rear) * 0.5f),
+		      RG_DRONE_TURRET_BARREL_RADIUS, barrel_rear - brake_rear, forward);
+	emit_cyl_axis(out, RG_DRONE_MATERIAL_ARM,
+		      rg_v3(base.x, base.y, barrel_rear - 0.055f), 0.031f, 0.085f, forward);
+	emit_cyl_axis(out, RG_DRONE_MATERIAL_TURRET,
+		      rg_v3(base.x, base.y, brake_front + RG_DRONE_TURRET_BRAKE_LENGTH * 0.5f),
+		      RG_DRONE_TURRET_BRAKE_RADIUS, RG_DRONE_TURRET_BRAKE_LENGTH, forward);
+	for (int slot = -1; slot <= 1; ++slot) {
+		emit_box_at(out, RG_DRONE_MATERIAL_RUBBER,
+			    rg_v3(base.x, base.y + (float)slot * 0.010f,
+				  brake_front + RG_DRONE_TURRET_BRAKE_LENGTH * 0.5f),
+			    rg_v3(RG_DRONE_TURRET_BRAKE_RADIUS * 2.05f, 0.004f, 0.022f));
 	}
 }
 
@@ -653,17 +814,29 @@ void rg_drone_geometry_build(const rg_drone *drone, rg_drone_geometry *out)
 	}
 
 	build_hull(drone, out);
-	build_arms(out);
+	build_arms(drone, out);
 	build_rotors(drone, out);
 	build_landing_gear(drone, out);
 	build_cameras(out);
 	build_lamps(drone, out);
 
+	/* Module parts are stamped with the module they belong to, so a renderer can
+	   filter the list by fitted state and a test can count what a module added. */
 	if (rg_drone_has_module(drone, RG_DRONE_MODULE_SCANNER)) {
+		int start = out->count;
+
 		build_scanner(drone, out);
+		for (int i = start; i < out->count; ++i) {
+			out->parts[i].requires = RG_DRONE_MODULE_SCANNER;
+		}
 	}
 	if (rg_drone_has_module(drone, RG_DRONE_MODULE_TURRET)) {
+		int start = out->count;
+
 		build_turret(drone, out);
+		for (int i = start; i < out->count; ++i) {
+			out->parts[i].requires = RG_DRONE_MODULE_TURRET;
+		}
 	}
 
 	out->bounds = geometry_bounds(out);
