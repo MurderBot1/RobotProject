@@ -87,15 +87,22 @@ static void start_voice(rg_drone_voices *rig, rg_drone_voice_slot *slot,
 	   thruster preset supplies the envelope, the bed of noise and the wobble. */
 	patch.frequency = rg_clamp_f(params->fundamental, 30.0f, 400.0f);
 	patch.frequency_end = patch.frequency;
-	patch.amplitude = rg_clamp01(params->amplitude * (0.35f + 0.65f * level_norm));
+	/* Stays inside the amplitude rg_synth_patch_thruster itself uses (0.3), so the
+	   drone sits in the mix the way the audio thread tuned its thruster: the rig
+	   supplies pitch and grit, not loudness. */
+	patch.amplitude = 0.3f * level_norm * (0.6f + 0.4f * rg_clamp01(params->amplitude));
 	patch.noise_mix = rg_clamp01(0.25f + 0.6f * params->roughness);
 	patch.filter_cutoff = patch.filter_cutoff * (1.0f + 0.5f * params->roughness);
 
 	slot->voice = rg_mixer_play(rig->mixer, &patch, rig->bus, params->position, true);
-	if (slot->voice != RG_VOICE_NONE) {
-		rg_mixer_move_voice(rig->mixer, slot->voice, params->position, params->velocity);
-		rig->starts += 1u;
+	if (slot->voice == RG_VOICE_NONE) {
+		/* A mixer with no voices to give: forget the level so the next update asks
+		   again instead of believing this level is already sounding. */
+		slot->level = 0;
+		return;
 	}
+	rg_mixer_move_voice(rig->mixer, slot->voice, params->position, params->velocity);
+	rig->starts += 1u;
 }
 
 void rg_drone_voices_update(rg_drone_voices *rig, const rg_drone *drone)
