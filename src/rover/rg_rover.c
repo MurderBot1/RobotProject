@@ -89,10 +89,10 @@ static const rg_rover_wheel_spec g_wheel_specs[RG_ROVER_WHEEL_COUNT] = {
 };
 
 static const rg_vec3 g_belly_points[RG_ROVER_BELLY_COUNT] = {
-	{ -0.90f, -0.55f, -1.60f },
-	{ 0.90f, -0.55f, -1.60f },
-	{ -0.90f, -0.55f, 1.60f },
-	{ 0.90f, -0.55f, 1.60f },
+	{ -0.90f, -0.45f, -1.60f },
+	{ 0.90f, -0.45f, -1.60f },
+	{ -0.90f, -0.45f, 1.60f },
+	{ 0.90f, -0.45f, 1.60f },
 };
 
 /* --- helpers --- */

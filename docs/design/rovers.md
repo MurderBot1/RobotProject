@@ -88,8 +88,8 @@ number is not decoration: the tyre's slip response is three orders of magnitude
 faster than the body's, and the bump-stop rate puts a wheel-hop mode near 6.6 Hz.
 See the implicit wheel solve below for what happens if you get it wrong.
 
-Ground contact comes from raycasts only: six wheel probes plus four belly probes at
-the chassis underside, so a convex crest lifts the body instead of letting it sink
+Ground contact comes from raycasts only: six wheel probes plus four belly probes on
+the 0.30 m underside, so a convex crest lifts the body instead of letting it sink
 through. Every probe reads the same heightfield the renderer draws. One extra ray
 upwards runs when no wheel is in contact, so a rover spawned inside the terrain
 finds its way out instead of falling for ever.
@@ -298,10 +298,10 @@ Measured on this machine, headless, with the same binary the game will run:
 | Grade limit, rock | 35.9° |
 | Grade limit, scree | 27.2° |
 | Grade limit, dust | 23.3° |
-| 10 s across a 0.22 m rough field | 83 m, mean 8.3 m/s |
+| 10 s across a 0.22 m rough field | 78 m, mean 7.7 m/s |
 | Body clearance over that field | 0.66–0.89 m, never below 0.35 m |
-| Wheels in contact over that field | 90% of wheel-ticks |
-| Deepest suspension travel used there | 0.350 m (the stop starts at 0.34) |
+| Wheels in contact over that field | 89% of wheel-ticks |
+| Deepest suspension travel used there | 0.362 m (the stop starts at 0.34) |
 
 The grade limits are measured by bisection, not derived: full throttle from a
 standstill for 8 s, climbing more than 3 m. They are well below `atan(μ_peak)` — 43.5°
