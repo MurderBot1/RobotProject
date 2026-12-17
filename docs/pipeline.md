@@ -108,6 +108,9 @@ merged pull request:
   repository does not require branches to be up to date.
 - **`Expected — Build and test (MinGW GCC)` and nothing happens.** No run has
   started for that head. Push to the branch, or re-run the failed job.
+- **A pull request merged into the wrong base.** Retarget it to `main` before it
+  lands; if it already landed in the other branch, its commits are on that branch
+  and a fresh pull request to `main` carries them across with a normal merge.
 - **The release for a merge failed.** Re-run that run; the tag guard means a
   retry publishes once, and the quarter-hourly reconcile will publish `main`'s
   head if it is still untagged.
