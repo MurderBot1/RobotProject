@@ -162,6 +162,10 @@ void rg_gfx_draw(rg_gfx *gfx, uint32_t view_index, rg_mesh mesh, rg_material mat
 
 	item->albedo_tint = material_slot->desc.albedo_tint;
 	item->uv_scale = material_slot->desc.uv_scale;
+	item->projection = material_slot->desc.projection;
+	item->world_uv_scale = material_slot->desc.world_uv_scale;
+	item->projection_sharpness = material_slot->desc.projection_sharpness;
+	item->slope_blend = material_slot->desc.slope_blend;
 	item->roughness = material_slot->desc.roughness;
 	item->metallic = material_slot->desc.metallic;
 	item->normal_strength = material_slot->desc.normal_strength;

@@ -322,7 +322,7 @@ static void mat_palette(const mat_ctx *c, const mat_texel *t, rg_vec3 *out_colou
 	case RG_MAT_PAINTED_METAL: {
 		/* Coat over steel: paint where the coat survives, bare metal where it does
 		 * not, and the cavity darkens both as grime collects. */
-		rg_vec3 paint = rg_v3_scale(c->tint, 0.86f + 0.28f * tone);
+		rg_vec3 paint = rg_v3_scale(c->tint, 0.93f + 0.15f * tone);
 
 		colour = rg_v3_lerp(paint, c->accent, wear);
 		colour = rg_v3_scale(colour, 0.78f + 0.22f * cavity);
@@ -636,17 +636,35 @@ bool rg_mat_generate_bands(const rg_mat_desc *desc, uint32_t size, const rg_mat_
 					       0.25f -
 				       t->height) *
 					      ctx.def->cavity_gain * 8.0f);
+			/* Wear follows the surface, not the noise: a chip survives in a hollow and
+			   is rubbed away on a ridge, which is what makes paint look worn rather
+			   than speckled. Convexity is the negative of the curvature the cavity is
+			   read from, so it costs nothing extra. */
+			float convexity = rg_max_f(
+				0.0f, (t->height - (field[(size_t)y * size + left].height +
+						    field[(size_t)y * size + right].height +
+						    field[(size_t)up * size + x].height +
+						    field[(size_t)down * size + x].height) *
+						   0.25f) *
+					   8.0f);
+			mat_texel shaded = *t;
 			float cavity = (float)t->cavity * (1.0f / 255.0f);
 			float ao = rg_clamp01(cavity * (1.0f - cavity_relief));
 			float roughness = rg_clamp01((float)t->roughness * (1.0f / 255.0f) +
 						     desc->roughness_bias);
-			float metallic = rg_clamp01((float)t->metallic * (1.0f / 255.0f) +
+			float metallic = rg_clamp01((float)shaded.metallic * (1.0f / 255.0f) +
 						    desc->metallic_bias);
 			rg_vec3 colour;
 			uint8_t *albedo_texel = out->albedo + ((size_t)y * size + x) * 4u;
 			uint8_t *orm_texel = out->orm + ((size_t)y * size + x) * 4u;
 
-			mat_palette(&ctx, t, &colour);
+			if (t->wear != 0u) {
+				float exposed = (float)t->wear * (1.0f / 255.0f) *
+						(0.12f + 3.4f * rg_clamp01(convexity * 6.0f));
+
+				shaded.wear = mat_byte(rg_clamp01(exposed));
+			}
+			mat_palette(&ctx, &shaded, &colour);
 			albedo_texel[0] = mat_byte(colour.x);
 			albedo_texel[1] = mat_byte(colour.y);
 			albedo_texel[2] = mat_byte(colour.z);

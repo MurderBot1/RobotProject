@@ -575,6 +575,8 @@ void rg_gfx_upload_draw(rg_gfx *gfx, rg_gfx_pass_state *state, const rg_draw_ite
 	draw->material = rg_v4(item->roughness, item->metallic, item->normal_strength, item->emissive);
 	draw->material2 = rg_v4(item->opacity, (float)item->shader_kind, item->uv_scale.x,
 				item->uv_scale.y);
+	draw->material3 = rg_v4((float)item->projection, item->world_uv_scale,
+				item->projection_sharpness, item->slope_blend);
 	rg_gfx_cbuffer_update(gfx->context, state->cb_draw, draw, sizeof *draw);
 }
 

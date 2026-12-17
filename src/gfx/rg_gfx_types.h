@@ -70,6 +70,11 @@ typedef enum {
 	RG_SHADER_TRANSPARENT = 3
 } rg_shader_kind;
 
+typedef enum {
+	RG_MATERIAL_PROJECTION_UV = 0,	     /* vertex uv x uv_scale (default) */
+	RG_MATERIAL_PROJECTION_TRIPLANAR = 1 /* world-space triplanar, per fragment */
+} rg_material_projection;
+
 typedef struct {
 	rg_shader_kind shader;
 	rg_texture albedo;
@@ -78,6 +83,16 @@ typedef struct {
 	rg_texture detail;	    /* terrain: second albedo/roughness pair, or emissive for unlit */
 	rg_vec4 albedo_tint;
 	rg_vec2 uv_scale;
+	/* How the maps are projected onto the surface. UV samples the vertex uv times
+	   uv_scale, which is what every material did before projection existed, so the
+	   default keeps every existing call site's meaning. TRIPLANAR ignores the vertex
+	   uv entirely: the shader samples world position on three axis-aligned planes and
+	   blends them per fragment by the surface normal, so a steep face keeps its
+	   texture density instead of smearing along its fall line. */
+	uint32_t projection;
+	float world_uv_scale;	    /* repeats per metre, TRIPLANAR only */
+	float projection_sharpness; /* axis blend exponent, 0 = 8; higher is crisper */
+	float slope_blend;	    /* 0..1, extra bias off the top projection on slopes */
 	float roughness;
 	float metallic;
 	float normal_strength;

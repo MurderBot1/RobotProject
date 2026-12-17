@@ -47,6 +47,10 @@ typedef struct {
 	/* Material state, flattened. */
 	rg_vec4 albedo_tint;
 	rg_vec2 uv_scale;
+	float world_uv_scale;
+	float projection_sharpness;
+	float slope_blend;
+	uint32_t projection;
 	float roughness;
 	float metallic;
 	float normal_strength;
