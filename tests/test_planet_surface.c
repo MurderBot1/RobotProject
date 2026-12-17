@@ -756,6 +756,10 @@ RG_TEST(test_planet_sample_cost)
 
 	make_planet(&def, 999u, RG_PLANET_ARCH_ROCKY);
 
+	for (i = 0; i < 2000u; i++) {
+		rg_planet_sample_at(&def, (float)i * 0.31f, (float)i * 0.17f, &sample);
+	}
+
 	QueryPerformanceFrequency(&frequency);
 	QueryPerformanceCounter(&start);
 	for (i = 0; i < count; i++) {
@@ -771,7 +775,10 @@ RG_TEST(test_planet_sample_cost)
 
 	/* A chunk is 4225 samples, and the physics calls this per contact per
 	 * sub-step, so it has to stay in the low microseconds. This guards the layer
-	 * count against a future octave being added without thought. */
+	 * count against a future octave being added without thought. The budget is
+	 * twice what a healthy build costs on the slowest CI runner we see: an extra
+	 * octave roughly doubles the work and still trips it, while a slower machine
+	 * alone no longer does. */
 	printf("planet sample: %.3f us, %.0f ns\n", per_sample_us, per_sample_us * 1000.0);
-	RG_CHECK(per_sample_us < 12.0);
+	RG_CHECK(per_sample_us < 20.0);
 }
