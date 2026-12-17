@@ -36,11 +36,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -euo pipefail
+          set -u
           latest="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name 2>/dev/null || true)"
           if [ -z "$latest" ]; then
-            latest="$(git tag --list 'v*' --sort=-v:refname | head -n 1)"
+            git tag --list 'v*' --sort=-v:refname > "$RUNNER_TEMP/tags.txt"
+            latest="$(head -n 1 "$RUNNER_TEMP/tags.txt")"
           fi
+          echo "previous release: '${latest}'"
+
           if [ -z "$latest" ]; then
             major=0
             minor=1
@@ -50,17 +53,26 @@ jobs:
             major="$(printf '%s' "$base" | cut -d. -f1)"
             minor="$(printf '%s' "$base" | cut -d. -f2)"
             patch="$(printf '%s' "$base" | cut -d. -f3)"
+            case "$major$minor$patch" in
+              ''|*[!0-9]*) echo "cannot read a version out of '${latest}'" >&2; exit 1 ;;
+            esac
             patch=$((patch + 1))
           fi
-          if [ -n "$latest" ] &&
-             [ "$(printf '%s\n%s\n' "${latest#v}" "${major}.${minor}.${patch}" | sort -V | tail -n 1)" != "${major}.${minor}.${patch}" ]; then
-            echo "computed version ${major}.${minor}.${patch} is not newer than ${latest}" >&2
-            exit 1
+
+          next="${major}.${minor}.${patch}"
+          if [ -n "$latest" ]; then
+            printf '%s\n%s\n' "${latest#v}" "$next" > "$RUNNER_TEMP/compare.txt"
+            newest="$(sort -V "$RUNNER_TEMP/compare.txt" | tail -n 1)"
+            if [ "$newest" != "$next" ]; then
+              echo "computed version ${next} is not newer than ${latest}" >&2
+              exit 1
+            fi
           fi
-          echo "version=${major}.${minor}.${patch}" >> "$GITHUB_OUTPUT"
-          echo "tag=v${major}.${minor}.${patch}" >> "$GITHUB_OUTPUT"
+
+          echo "version=${next}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${next}" >> "$GITHUB_OUTPUT"
           echo "previous=${latest:-none}" >> "$GITHUB_OUTPUT"
-          echo "releasing ${major}.${minor}.${patch} (previous ${latest:-none})"
+          echo "releasing ${next} (previous ${latest:-none})"
 
       - uses: ./.github/actions/setup-premake
 
