@@ -12,6 +12,7 @@
 #include "rg_input.h"
 #include "rg_job.h"
 #include "rg_math.h"
+#include "rg_mat.h"
 #include "rg_noise.h"
 #include "rg_drone.h"
 #include "rg_drone_mesh.h"
@@ -721,6 +722,7 @@ static void spawn_scenery(rg_game *game)
 
 typedef struct {
 	bool ready;
+	bool materials_ready;
 	rg_drone drone;
 	rg_mesh meshes[RG_DRONE_MATERIAL_COUNT];
 	rg_material materials[RG_DRONE_MATERIAL_COUNT];
@@ -731,26 +733,68 @@ static rg_vertex g_drone_vertices[RG_DRONE_MESH_MAX_VERTICES];
 static uint32_t g_drone_indices[RG_DRONE_MESH_MAX_INDICES];
 static rg_drone_mesh g_drone_mesh;
 
-static void drone_material(rg_game *game, uint32_t slot, rg_vec4 tint, float roughness,
-			   float metallic, float emissive)
+#define DRONE_MAT_TEX 512u
+
+static rg_texture drone_upload_map(rg_gfx *gfx, const uint8_t *pixels, uint32_t size, bool srgb,
+				   const char *name)
 {
+	rg_texture_desc desc;
+
+	memset(&desc, 0, sizeof desc);
+	desc.width = size;
+	desc.height = size;
+	desc.format = srgb ? RG_TEXTURE_RGBA8_SRGB : RG_TEXTURE_RGBA8;
+	desc.generate_mips = true;
+	desc.repeat = true;
+	desc.debug_name = name;
+	return rg_gfx_texture_create(gfx, &desc, pixels, 1u);
+}
+
+/* One slot from the shared material library: a family, a seed, the colour the part is
+ * painted and how worn it is. Triplanar projection means the generated part list needs
+ * no UV layout at all, which is why it is the right path for hard-surface geometry built
+ * from primitives. The library's ORM pack already carries the family's roughness and
+ * metalness, so the material multiplies them by one rather than restating them. */
+static void drone_material(rg_game *game, rg_arena *arena, uint32_t slot,
+			   rg_mat_family family, uint32_t seed, rg_vec3 tint, rg_vec3 accent,
+			   float tile_metres, float wear, float emissive)
+{
+	rg_mat_desc mat;
+	rg_mat_maps maps;
 	rg_material_desc desc;
+
+	rg_mat_desc_default(family, &mat);
+	mat.seed = seed;
+	mat.tint = tint;
+	mat.accent = accent;
+	mat.tile_metres = tile_metres;
+	mat.wear = wear;
+	mat.emissive = emissive;
+	if (!rg_mat_generate(&mat, DRONE_MAT_TEX, &maps, arena)) {
+		rg_diag_log("demo: drone material %s failed to generate",
+			    rg_mat_family_name(family));
+		return;
+	}
 
 	memset(&desc, 0, sizeof desc);
 	desc.shader = RG_SHADER_STANDARD;
-	desc.albedo = RG_TEXTURE_NONE;
-	desc.normal = RG_TEXTURE_NONE;
-	desc.orm = game->tex_orm;
-	desc.albedo_tint = tint;
+	desc.albedo = drone_upload_map(game->gfx, maps.albedo, maps.size, true, "drone albedo");
+	desc.normal = drone_upload_map(game->gfx, maps.normal, maps.size, false, "drone normal");
+	desc.orm = drone_upload_map(game->gfx, maps.orm, maps.size, false, "drone orm");
+	desc.albedo_tint = rg_v4(1.0f, 1.0f, 1.0f, 1.0f);
 	desc.uv_scale = rg_v2(1.0f, 1.0f);
-	desc.roughness = roughness;
-	desc.metallic = metallic;
+	desc.roughness = 1.0f;
+	desc.metallic = 1.0f;
 	desc.normal_strength = 1.0f;
-	desc.emissive = emissive;
+	desc.emissive = maps.emissive;
 	desc.opacity = 1.0f;
-	desc.casts_shadow = 1;
-	desc.receives_shadow = 1;
-	desc.debug_name = "drone_slot";
+	desc.casts_shadow = 1u;
+	desc.receives_shadow = 1u;
+	desc.projection = RG_MATERIAL_PROJECTION_TRIPLANAR;
+	desc.world_uv_scale = 1.0f / (tile_metres > 0.0f ? tile_metres : 1.0f);
+	desc.projection_sharpness = 8.0f;
+	desc.slope_blend = 0.8f;
+	desc.debug_name = rg_mat_family_name(family);
 	g_drone.materials[slot] = rg_gfx_material_create(game->gfx, &desc);
 }
 
@@ -760,10 +804,9 @@ static void spawn_drone_showcase(rg_game *game)
 	rg_vec3 origin;
 	uint32_t slot;
 
-	if (g_drone.ready) {
-		return;
-	}
-
+	/* A scene reset clears the world, so the airframe is respawned per reset. Only the
+	   generated materials are kept: nine 512-square sets are too expensive to rebuild
+	   for every scene. */
 	origin = rg_v3(0.0f, terrain_at(game, 0.0f, 0.0f) + DEMO_DRONE_HEIGHT, 0.0f);
 	rg_drone_init(&g_drone.drone, &config, origin, 0.55f);
 	rg_drone_set_modules(&g_drone.drone, RG_DRONE_MODULE_SCANNER | RG_DRONE_MODULE_TURRET);
@@ -785,24 +828,39 @@ static void spawn_drone_showcase(rg_game *game)
 	/* Materials, judged in the real renderer: a warm gunmetal shell so the blue sky
 	   does not turn the airframe pale blue, one saturated accent that is paint rather
 	   than plastic, bare alloy for the machined parts and near-black for the weapon. */
-	drone_material(game, RG_DRONE_MATERIAL_HULL, rg_v4(0.235f, 0.225f, 0.205f, 1.0f), 0.58f, 0.0f,
-		       0.0f);
-	drone_material(game, RG_DRONE_MATERIAL_PAINT, rg_v4(0.50f, 0.175f, 0.02f, 1.0f), 0.50f, 0.0f,
-		       0.0f);
-	drone_material(game, RG_DRONE_MATERIAL_ARM, rg_v4(0.115f, 0.115f, 0.11f, 1.0f), 0.46f, 0.25f,
-		       0.0f);
-	drone_material(game, RG_DRONE_MATERIAL_ALLOY, rg_v4(0.58f, 0.59f, 0.60f, 1.0f), 0.26f, 1.0f,
-		       0.0f);
-	drone_material(game, RG_DRONE_MATERIAL_ROTOR, rg_v4(0.045f, 0.045f, 0.05f, 1.0f), 0.50f, 0.15f,
-		       0.0f);
-	drone_material(game, RG_DRONE_MATERIAL_LENS, rg_v4(0.012f, 0.03f, 0.05f, 1.0f), 0.04f, 0.75f,
-		       0.0f);
-	drone_material(game, RG_DRONE_MATERIAL_TURRET, rg_v4(0.075f, 0.075f, 0.075f, 1.0f), 0.44f, 0.30f,
-		       0.0f);
-	drone_material(game, RG_DRONE_MATERIAL_RUBBER, rg_v4(0.03f, 0.03f, 0.032f, 1.0f), 0.90f, 0.0f,
-		       0.0f);
-	drone_material(game, RG_DRONE_MATERIAL_GLOW, rg_v4(1.0f, 0.30f, 0.04f, 1.0f), 0.35f, 0.0f,
-		       8.0f);
+	if (!g_drone.materials_ready) {
+		rg_arena arena;
+
+		if (!rg_arena_create(&arena, 160u * 1024u * 1024u, "drone materials")) {
+			rg_diag_log("demo: drone materials arena refused");
+			return;
+		}
+		drone_material(game, &arena, RG_DRONE_MATERIAL_HULL, RG_MAT_PAINTED_METAL, 7u,
+			       rg_v3(0.235f, 0.240f, 0.230f), rg_v3(0.36f, 0.37f, 0.38f), 1.20f,
+			       0.35f, 0.0f);
+		drone_material(game, &arena, RG_DRONE_MATERIAL_PAINT, RG_MAT_PAINTED_METAL, 11u,
+			       rg_v3(0.60f, 0.235f, 0.045f), rg_v3(0.30f, 0.30f, 0.31f), 0.90f,
+			       0.50f, 0.0f);
+		drone_material(game, &arena, RG_DRONE_MATERIAL_ARM, RG_MAT_ANODISED, 13u,
+			       rg_v3(0.105f, 0.108f, 0.112f), rg_v3(0.0f, 0.0f, 0.0f), 1.00f, 0.30f,
+			       0.0f);
+		drone_material(game, &arena, RG_DRONE_MATERIAL_ALLOY, RG_MAT_MACHINED_METAL, 17u,
+			       rg_v3(0.0f, 0.0f, 0.0f), rg_v3(0.0f, 0.0f, 0.0f), 0.70f, 0.25f, 0.0f);
+		drone_material(game, &arena, RG_DRONE_MATERIAL_ROTOR, RG_MAT_CARBON, 19u,
+			       rg_v3(0.0f, 0.0f, 0.0f), rg_v3(0.0f, 0.0f, 0.0f), 0.50f, 0.20f, 0.0f);
+		drone_material(game, &arena, RG_DRONE_MATERIAL_LENS, RG_MAT_GLASS, 23u,
+			       rg_v3(0.0f, 0.0f, 0.0f), rg_v3(0.0f, 0.0f, 0.0f), 0.40f, 0.0f, 0.0f);
+		drone_material(game, &arena, RG_DRONE_MATERIAL_TURRET, RG_MAT_GUNMETAL, 29u,
+			       rg_v3(0.075f, 0.077f, 0.080f), rg_v3(0.0f, 0.0f, 0.0f), 0.80f, 0.40f,
+			       0.0f);
+		drone_material(game, &arena, RG_DRONE_MATERIAL_RUBBER, RG_MAT_RUBBER, 31u,
+			       rg_v3(0.0f, 0.0f, 0.0f), rg_v3(0.0f, 0.0f, 0.0f), 0.40f, 0.30f, 0.0f);
+		drone_material(game, &arena, RG_DRONE_MATERIAL_GLOW, RG_MAT_EMISSIVE, 37u,
+			       rg_v3(0.90f, 0.30f, 0.05f), rg_v3(0.0f, 0.0f, 0.0f), 0.30f, 0.0f, 1.0f);
+		rg_arena_release(&arena);
+		g_drone.materials_ready = true;
+		rg_diag_log("demo: drone materials generated from the library");
+	}
 
 	for (slot = 0; slot < RG_DRONE_MATERIAL_COUNT; ++slot) {
 		const rg_drone_mesh_slot *part = &g_drone_mesh.slots[slot];
