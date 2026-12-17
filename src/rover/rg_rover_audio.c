@@ -20,7 +20,7 @@
  * on the rising edge of a hard impact only.
  */
 
-#define MOTOR_IDLE_GAIN 0.10f
+#define MOTOR_IDLE_GAIN 0.25f
 #define MOTOR_LOAD_GAIN 0.55f
 #define GRAVEL_GAIN 0.75f
 #define BRAKE_GAIN 0.35f
