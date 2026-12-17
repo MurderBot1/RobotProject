@@ -12,8 +12,103 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "rg_job.h"
 #include "rg_planet.h"
 #include "rg_planet_atlas.h"
+
+/* The march is pure per pixel, so the sheet spends its time on every core. On a
+   machine without the job system it still renders, just slower. */
+typedef struct {
+	const rg_planet_view_cache *cache;
+	const rg_planet_def *def;
+	const rg_planet_sky_state *sky;
+	rg_vec3 eye;
+	float yaw;
+	float pitch;
+	float fov;
+	rg_image *image;
+	bool ok;
+} view_task;
+
+static void view_task_rows(void *data, uint32_t begin, uint32_t end)
+{
+	view_task *task = (view_task *)data;
+
+	if (!rg_planet_atlas_view_rows(task->cache, task->def, task->sky, task->eye, task->yaw,
+				       task->pitch, task->fov, begin, end, task->image)) {
+		task->ok = false;
+	}
+}
+
+/* A camera with a hill twenty metres in front of it photographs the hill. Walk
+   the azimuth away from the chosen heading until the near ground is clear, and
+   give up on the original if nothing is. */
+static float clear_azimuth(const rg_planet_def *def, rg_vec3 eye, float yaw)
+{
+	int32_t attempt;
+
+	for (attempt = 0; attempt < 24; attempt++) {
+		float step = ((attempt & 1) ? -1.0f : 1.0f) * (float)((attempt + 1) / 2) * (RG_TAU / 24.0f);
+		float candidate = yaw + step;
+		float dx = sinf(candidate);
+		float dz = -cosf(candidate);
+		float reach;
+		bool clear = true;
+
+		for (reach = 8.0f; reach <= 72.0f; reach *= 1.6f) {
+			if (rg_planet_height(def, eye.x + dx * reach, eye.z + dz * reach) > eye.y - 1.2f) {
+				clear = false;
+				break;
+			}
+		}
+		if (clear) {
+			return candidate;
+		}
+	}
+
+	return yaw;
+}
+
+static bool render_view(rg_job_system *jobs, const rg_planet_view_cache *cache,
+			const rg_planet_def *def, const rg_planet_sky_state *sky, rg_vec3 eye, float yaw,
+			float pitch, float fov, uint32_t width, uint32_t height, rg_image *out)
+{
+	view_task task;
+
+	if (!jobs) {
+		return rg_planet_atlas_view(cache, def, sky, eye, yaw, pitch, fov, width, height, out);
+	}
+
+	out->width = width;
+	out->height = height;
+	out->channels = 4;
+	out->pixels = (uint8_t *)rg_malloc((size_t)width * height * 4u);
+	if (!out->pixels) {
+		return false;
+	}
+
+	task.cache = cache;
+	task.def = def;
+	task.sky = sky;
+	task.eye = eye;
+	task.yaw = yaw;
+	task.pitch = pitch;
+	task.fov = fov;
+	task.image = out;
+	task.ok = true;
+
+	{
+		uint32_t batches = rg_job_worker_count(jobs) * 4u + 4u;
+		uint32_t rows = height / batches;
+
+		if (rows < 1u) {
+			rows = 1u;
+		}
+		rg_job_parallel_for(jobs, height, rows, view_task_rows, &task);
+	}
+
+	return task.ok;
+}
 
 static uint32_t g_count[RG_PLANET_BIOME_MAX];
 static float g_temp_min;
@@ -97,6 +192,7 @@ int main(int argc, char **argv)
 	char path[512];
 	FILE *summary;
 	uint32_t archetype;
+	rg_job_system *jobs = rg_job_system_create(0u);
 
 	if (width < 64u) {
 		width = 2560u;
@@ -238,12 +334,11 @@ int main(int argc, char **argv)
 					}
 				}
 				if (best > -1.0e8f) {
-					yaw = best_azimuth;
+					yaw = clear_azimuth(&def, eye, best_azimuth);
 				}
 			}
 
-			if (rg_planet_atlas_view(&cache, &def, &sky, eye, yaw, pitch, 1.32f, width, height,
-						 &image)) {
+			if (render_view(jobs, &cache, &def, &sky, eye, yaw, pitch, 1.32f, width, height, &image)) {
 				if (!rg_png_write_file(path, &image)) {
 					fprintf(stderr, "cannot write %s\n", path);
 				}
@@ -297,10 +392,10 @@ int main(int argc, char **argv)
 					rg_planet_sky_evaluate(&def, &weather,
 							       def.day_length * (0.10 + 0.16 * (double)frame),
 							       1000u + frame, &sky);
-					if (!rg_planet_atlas_view(&cache, &def, &sky,
-								  rg_v3(landing.x, landing.y + 1.75f, landing.z),
-								  0.6f, 0.02f, 1.30f, strip_width, strip_height,
-								  &frame_image)) {
+					if (!render_view(jobs, &cache, &def, &sky,
+							 rg_v3(landing.x, landing.y + 1.75f, landing.z),
+							 0.6f, 0.02f, 1.30f, strip_width, strip_height,
+							 &frame_image)) {
 						break;
 					}
 					for (row = 0; row < strip_height; row++) {

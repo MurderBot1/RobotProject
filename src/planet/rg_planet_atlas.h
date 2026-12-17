@@ -61,6 +61,14 @@ bool rg_planet_atlas_view(const rg_planet_view_cache *cache, const rg_planet_def
 			  const rg_planet_sky_state *sky, rg_vec3 eye, float yaw, float pitch,
 			  float fov_y, uint32_t width, uint32_t height, rg_image *out);
 
+/* Renders rows [y_begin, y_end) of a ground view into an image the caller has
+ * already sized and allocated (width, height, channels = 4, pixels from
+ * rg_malloc). Rows are independent, so a tool can spread the march across the job
+ * system and get the whole picture back. `sky` is required here. */
+bool rg_planet_atlas_view_rows(const rg_planet_view_cache *cache, const rg_planet_def *def,
+			       const rg_planet_sky_state *sky, rg_vec3 eye, float yaw, float pitch,
+			       float fov_y, uint32_t y_begin, uint32_t y_end, rg_image *out);
+
 /* Top-down shaded-relief map of a square patch, sun from the north-west. */
 bool rg_planet_atlas_map(const rg_planet_def *def, rg_vec3 origin, float extent, uint32_t size,
 			 rg_image *out);

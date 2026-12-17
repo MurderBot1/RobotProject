@@ -70,7 +70,7 @@ void rg_planet_albedo(const rg_planet_def *def, const rg_planet_sample *sample, 
 		/* Two finer bands inside each terrace add the layered look without the
 		   regularity that reads as a contour map. */
 		bands = 0.5f + 0.5f * sinf(sample->strata * RG_TAU * 3.0f);
-		strata = rg_v3_scale(strata, 0.82f + 0.30f * bands);
+		strata = rg_v3_scale(strata, 0.90f + 0.16f * bands);
 		ground = rg_v3_lerp(ground, strata, exposure * exposure * 0.75f);
 	}
 
@@ -347,10 +347,19 @@ static bool height_range(const rg_planet_view_cache *cache, float x, float z, fl
 static bool find_ground(const rg_planet_def *def, rg_vec3 eye, rg_vec3 direction, float lo, float hi,
 			float *out_t)
 {
-	const uint32_t substeps = 10;
 	uint32_t step;
 	float span = hi - lo;
+	/* Enough substeps that no gap is longer than a third of a metre, so the
+	   bisection below starts inside the right step. */
+	uint32_t substeps = (uint32_t)(span / 0.33f);
 	float previous = lo;
+
+	if (substeps < 8u) {
+		substeps = 8u;
+	}
+	if (substeps > 48u) {
+		substeps = 48u;
+	}
 
 	for (step = 1; step <= substeps; step++) {
 		float t = lo + span * (float)step / (float)substeps;
@@ -361,7 +370,7 @@ static bool find_ground(const rg_planet_def *def, rg_vec3 eye, rg_vec3 direction
 			float high = t;
 			uint32_t iteration;
 
-			for (iteration = 0; iteration < 7; iteration++) {
+			for (iteration = 0; iteration < 12; iteration++) {
 				float mid = (low + high) * 0.5f;
 				rg_vec3 r = rg_v3_add(eye, rg_v3_scale(direction, mid));
 
@@ -391,9 +400,9 @@ static bool march_ground(const rg_planet_view_cache *cache, const rg_planet_def 
 	 * highest ground, and evaluate the surface for real only in cells the ray
 	 * could actually be inside. That is the difference between a second and a
 	 * minute an image. */
-	while (t < max_distance && guard < 1200u) {
+	while (t < max_distance && guard < 4000u) {
 		rg_vec3 p = rg_v3_add(eye, rg_v3_scale(direction, t));
-		float cell = rg_max_f(0.75f, t * 0.045f);
+		float cell = rg_clamp_f(t * 0.030f, 0.75f, 2.0f);
 		float low;
 		float high;
 
@@ -401,21 +410,19 @@ static bool march_ground(const rg_planet_view_cache *cache, const rg_planet_def 
 		if (!height_range(cache, p.x, p.z, cell, &low, &high)) {
 			return false;
 		}
-		if (p.y > high + 0.5f) {
+		/* The bounds pyramid is only allowed to prove that the ray is high above
+		   the ground and can skip. Everywhere the ray is inside a cell's range the
+		   surface is evaluated for real, however far out it is: stepping blind
+		   through a cell near the ground is what puts a quantised depth -- and a
+		   contour stripe -- on the near hillside. */
+		if (p.y > high + 0.35f) {
 			t += cell;
 			continue;
 		}
-		if (p.y < low - 0.5f) {
+		if (p.y <= rg_planet_height(def, p.x, p.z)) {
 			return find_ground(def, eye, direction, rg_max_f(t - cell, 0.0f), t, out_t);
 		}
-		if (cell <= 1.5f) {
-			if (p.y <= rg_planet_height(def, p.x, p.z)) {
-				return find_ground(def, eye, direction, rg_max_f(t - cell, 0.0f), t, out_t);
-			}
-			t += cell * 0.5f;
-		} else {
-			t += cell * 0.4f;
-		}
+		t += cell * 0.45f;
 	}
 
 	return false;
@@ -456,60 +463,46 @@ static bool march_shadow(const rg_planet_view_cache *cache, const rg_planet_def 
 
 /* Ground-level view -------------------------------------------------------- */
 
-bool rg_planet_atlas_view(const rg_planet_view_cache *cache, const rg_planet_def *def,
-			  const rg_planet_sky_state *sky, rg_vec3 eye, float yaw, float pitch,
-			  float fov_y, uint32_t width, uint32_t height, rg_image *out)
-{
-	rg_planet_sky_state local_sky;
-	rg_planet_weather weather;
+typedef struct {
+	const rg_planet_view_cache *cache;
+	const rg_planet_def *def;
+	const rg_planet_sky_state *sky;
+	rg_vec3 eye;
+	float sin_pitch;
+	float cos_pitch;
+	float sin_yaw;
+	float cos_yaw;
 	float tan_half;
 	float aspect;
 	float max_distance;
+	rg_image *out;
+} view_span;
+
+static void render_span(const view_span *span, uint32_t y_begin, uint32_t y_end)
+{
 	uint32_t y;
 	uint32_t x;
 
-	if (!cache || !def || !out || width == 0 || height == 0) {
-		return false;
-	}
-	if (!sky) {
-		rg_planet_weather_init(&weather, def);
-		rg_planet_sky_evaluate(def, &weather, def->day_length * 0.42, 0u, &local_sky);
-		sky = &local_sky;
-	}
-
-	out->width = width;
-	out->height = height;
-	out->channels = 4;
-	out->pixels = (uint8_t *)rg_malloc((size_t)width * height * 4u);
-	if (!out->pixels) {
-		return false;
-	}
-
-	tan_half = tanf(fov_y * 0.5f);
-	aspect = (float)width / (float)height;
-	max_distance = rg_min_f(rg_planet_horizon_distance(def, rg_max_f(eye.y - def->datum, 1.0f)),
-				cache->extent * 0.55f);
-	max_distance = rg_max_f(max_distance, 400.0f);
-
-	for (y = 0; y < height; y++) {
-		for (x = 0; x < width; x++) {
-			float ndc_x = ((float)x + 0.5f) / (float)width * 2.0f - 1.0f;
-			float ndc_y = 1.0f - ((float)y + 0.5f) / (float)height * 2.0f;
-			rg_vec3 dir = rg_v3(ndc_x * tan_half * aspect, ndc_y * tan_half, -1.0f);
-			float sin_pitch = sinf(pitch);
-			float cos_pitch = cosf(pitch);
-			float sin_yaw = sinf(yaw);
-			float cos_yaw = cosf(yaw);
+	for (y = y_begin; y < y_end; y++) {
+		for (x = 0; x < span->out->width; x++) {
+			float ndc_x = ((float)x + 0.5f) / (float)span->out->width * 2.0f - 1.0f;
+			float ndc_y = 1.0f - ((float)y + 0.5f) / (float)span->out->height * 2.0f;
+			rg_vec3 dir = rg_v3(ndc_x * span->tan_half * span->aspect, ndc_y * span->tan_half, -1.0f);
+			const rg_planet_view_cache *cache = span->cache;
+			const rg_planet_def *def = span->def;
+			const rg_planet_sky_state *sky = span->sky;
+			rg_vec3 eye = span->eye;
+			float max_distance = span->max_distance;
 			float hit_t = 0.0f;
 			rg_vec3 tilted;
 			rg_vec3 world;
 			rg_vec3 colour;
 			float exposure = sky->exposure;
 
-			tilted = rg_v3(dir.x, dir.y * cos_pitch - dir.z * sin_pitch,
-				       dir.y * sin_pitch + dir.z * cos_pitch);
-			world = rg_v3(tilted.x * cos_yaw + tilted.z * sin_yaw, tilted.y,
-				      -tilted.x * sin_yaw + tilted.z * cos_yaw);
+			tilted = rg_v3(dir.x, dir.y * span->cos_pitch - dir.z * span->sin_pitch,
+				       dir.y * span->sin_pitch + dir.z * span->cos_pitch);
+			world = rg_v3(tilted.x * span->cos_yaw + tilted.z * span->sin_yaw, tilted.y,
+				      -tilted.x * span->sin_yaw + tilted.z * span->cos_yaw);
 			world = rg_v3_normalize(world);
 
 			if (march_ground(cache, def, eye, world, max_distance, &hit_t)) {
@@ -530,17 +523,24 @@ bool rg_planet_atlas_view(const rg_planet_view_cache *cache, const rg_planet_def
 					/* Fine relief, weighted down and faded with distance: it stands
 					   in for the detail normal map, and it must not turn a rock ten
 					   metres away into camouflage. */
+					/* A detail normal is a *slope*, so each octave's weight falls with
+					   its frequency. Weighting three octaves equally turns the finest
+					   one into moire: a 130/m field sampled at a pixel per
+					   twenty centimetres is a stripe pattern, not grain. */
 					float e = 0.05f;
 					float strength = 0.55f / (1.0f + hit_t * 0.045f);
-					float bump = rg_gradient2(p.x * 16.0f, p.z * 16.0f, def->seed ^ 0x5Du) * 0.5f +
-						     rg_gradient2(p.x * 47.0f, p.z * 47.0f, def->seed ^ 0x63u) * 0.28f +
-						     rg_gradient2(p.x * 130.0f, p.z * 130.0f, def->seed ^ 0x69u) * 0.14f;
-					float bx = rg_gradient2((p.x + e) * 16.0f, p.z * 16.0f, def->seed ^ 0x5Du) * 0.5f +
-						   rg_gradient2((p.x + e) * 47.0f, p.z * 47.0f, def->seed ^ 0x63u) * 0.28f +
-						   rg_gradient2((p.x + e) * 130.0f, p.z * 130.0f, def->seed ^ 0x69u) * 0.14f;
-					float bz = rg_gradient2(p.x * 16.0f, (p.z + e) * 16.0f, def->seed ^ 0x5Du) * 0.5f +
-						   rg_gradient2(p.x * 47.0f, (p.z + e) * 47.0f, def->seed ^ 0x63u) * 0.28f +
-						   rg_gradient2(p.x * 130.0f, (p.z + e) * 130.0f, def->seed ^ 0x69u) * 0.14f;
+					float w_coarse = 0.50f;
+					float w_mid = 0.50f * (16.0f / 47.0f);
+					float w_fine = 0.50f * (16.0f / 130.0f);
+					float bump = rg_gradient2(p.x * 16.0f, p.z * 16.0f, def->seed ^ 0x5Du) * w_coarse +
+						     rg_gradient2(p.x * 47.0f, p.z * 47.0f, def->seed ^ 0x63u) * w_mid +
+						     rg_gradient2(p.x * 130.0f, p.z * 130.0f, def->seed ^ 0x69u) * w_fine;
+					float bx = rg_gradient2((p.x + e) * 16.0f, p.z * 16.0f, def->seed ^ 0x5Du) * w_coarse +
+						   rg_gradient2((p.x + e) * 47.0f, p.z * 47.0f, def->seed ^ 0x63u) * w_mid +
+						   rg_gradient2((p.x + e) * 130.0f, p.z * 130.0f, def->seed ^ 0x69u) * w_fine;
+					float bz = rg_gradient2(p.x * 16.0f, (p.z + e) * 16.0f, def->seed ^ 0x5Du) * w_coarse +
+						   rg_gradient2(p.x * 47.0f, (p.z + e) * 47.0f, def->seed ^ 0x63u) * w_mid +
+						   rg_gradient2(p.x * 130.0f, (p.z + e) * 130.0f, def->seed ^ 0x69u) * w_fine;
 					rg_vec3 normal = rg_v3_normalize(rg_v3_add(
 						sample.normal,
 						rg_v3((bx - bump) * strength, 0.0f, (bz - bump) * strength)));
@@ -553,15 +553,18 @@ bool rg_planet_atlas_view(const rg_planet_view_cache *cache, const rg_planet_def
 				diffuse = rg_max_f(rg_v3_dot(sample.normal, sky->sun_direction), 0.0f);
 				shadow = march_shadow(cache, def, p, sky->sun_direction, 260.0f) ? 0.0f : 1.0f;
 				up_facing = 0.5f + 0.5f * sample.normal.y;
-				sky_light = 0.25f + 0.75f * up_facing;
+				sky_light = 0.35f + 0.65f * up_facing;
 
 				/* A camera exposure, not a shader one: the sun is ~14 W/sr in the
 				   planet's own units and the scene has to land under the tonemap's
 				   shoulder instead of on it. */
 				colour = rg_v3_scale(albedo, 0.30f / RG_PI);
+				/* Sky light is not a nicety: without enough of it the side of a
+				   hill facing away from the sun is black, which is what a vacuum
+				   looks like, not an atmosphere. */
 				colour = rg_v3_add(
 					rg_v3_scale(rg_v3_mul(colour, sky->sun_colour), diffuse * shadow),
-					rg_v3_mul(colour, rg_v3_scale(sky->zenith_colour, sky_light * 1.1f)));
+					rg_v3_mul(colour, rg_v3_scale(sky->zenith_colour, sky_light * 1.8f)));
 
 				/* Terrain occlusion: hollows and the feet of cliffs hold less sky. */
 				colour = rg_v3_scale(colour, 0.80f + 0.20f * up_facing);
@@ -627,15 +630,84 @@ bool rg_planet_atlas_view(const rg_planet_view_cache *cache, const rg_planet_def
 				exposure = sky->exposure - 0.35f;
 			}
 
-			put_pixel(out, x, y, colour, exposure);
+			put_pixel(span->out, x, y, colour, exposure);
 		}
 	}
+}
+
+static bool view_span_setup(view_span *span, const rg_planet_view_cache *cache,
+			    const rg_planet_def *def, const rg_planet_sky_state *sky, rg_vec3 eye,
+			    float yaw, float pitch, float fov_y, rg_image *out)
+{
+	span->cache = cache;
+	span->def = def;
+	span->sky = sky;
+	span->eye = eye;
+	span->sin_pitch = sinf(pitch);
+	span->cos_pitch = cosf(pitch);
+	span->sin_yaw = sinf(yaw);
+	span->cos_yaw = cosf(yaw);
+	span->tan_half = tanf(fov_y * 0.5f);
+	span->aspect = (float)out->width / (float)out->height;
+	span->max_distance = rg_min_f(rg_planet_horizon_distance(def, rg_max_f(eye.y - def->datum, 1.0f)),
+				      cache->extent * 0.55f);
+	span->max_distance = rg_max_f(span->max_distance, 400.0f);
+	span->out = out;
+
+	return true;
+}
+
+bool rg_planet_atlas_view(const rg_planet_view_cache *cache, const rg_planet_def *def,
+			  const rg_planet_sky_state *sky, rg_vec3 eye, float yaw, float pitch,
+			  float fov_y, uint32_t width, uint32_t height, rg_image *out)
+{
+	rg_planet_sky_state local_sky;
+	rg_planet_weather weather;
+	view_span span;
+
+	if (!cache || !def || !out || width == 0 || height == 0) {
+		return false;
+	}
+	if (!sky) {
+		rg_planet_weather_init(&weather, def);
+		rg_planet_sky_evaluate(def, &weather, def->day_length * 0.42, 0u, &local_sky);
+		sky = &local_sky;
+	}
+
+	out->width = width;
+	out->height = height;
+	out->channels = 4;
+	out->pixels = (uint8_t *)rg_malloc((size_t)width * height * 4u);
+	if (!out->pixels) {
+		return false;
+	}
+
+	view_span_setup(&span, cache, def, sky, eye, yaw, pitch, fov_y, out);
+	render_span(&span, 0u, height);
+
+	return true;
+}
+
+bool rg_planet_atlas_view_rows(const rg_planet_view_cache *cache, const rg_planet_def *def,
+			       const rg_planet_sky_state *sky, rg_vec3 eye, float yaw, float pitch,
+			       float fov_y, uint32_t y_begin, uint32_t y_end, rg_image *out)
+{
+	view_span span;
+
+	if (!cache || !def || !sky || !out || !out->pixels || out->width == 0 || out->height == 0) {
+		return false;
+	}
+	if (y_begin >= y_end || y_end > out->height) {
+		return false;
+	}
+
+	view_span_setup(&span, cache, def, sky, eye, yaw, pitch, fov_y, out);
+	render_span(&span, y_begin, y_end);
 
 	return true;
 }
 
 /* Top-down map ------------------------------------------------------------- */
-
 bool rg_planet_atlas_map(const rg_planet_def *def, rg_vec3 origin, float extent, uint32_t size,
 			 rg_image *out)
 {
