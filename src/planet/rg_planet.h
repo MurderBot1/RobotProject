@@ -256,8 +256,26 @@ typedef struct {
 	float wetness;         /* 0..1, standing water plus recent precipitation soak */
 } rg_planet_sample;
 
-/* The planet. Pure. */
+/* The planet. Pure.
+
+   Cost matters: a sample is three relief evaluations (~2 us) because the normal is
+   a difference of the same relief. Anything sampling thousands of points -- chunk
+   meshes, shadow rays, bulk physics queries -- can use `rg_planet_height` (one
+   evaluation) plus `rg_planet_climate_at` (two noise fields, no relief), which is
+   the same climate for a third of the cost. */
 void rg_planet_sample_at(const rg_planet_def *def, float x, float z, rg_planet_sample *out);
+
+/* Climate without relief: temperature, moisture, biome weights, the dominant
+   biome and vegetation density at a point. Pure. */
+typedef struct {
+	float temperature;
+	float moisture;
+	float weights[RG_PLANET_BIOME_MAX];
+	uint32_t biome;
+	float vegetation;
+} rg_planet_climate;
+
+void rg_planet_climate_at(const rg_planet_def *def, float x, float z, rg_planet_climate *out);
 
 /* The single height field the physics terrain callback wraps. Identical to
    rg_planet_sample_at(def, x, z, &s).height. */

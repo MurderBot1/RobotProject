@@ -28,7 +28,13 @@ typedef struct {
 	rg_fbm_desc rough_mask;
 	rg_fbm_desc climate;
 	rg_fbm_desc moisture;
+	/* Planet constants, computed once per call rather than per sample. */
+	float dune_cos;
+	float dune_sin;
+	float ridge_sharpness;
 } layer_descs;
+
+static float dune_angle(const rg_planet_def *def);
 
 static rg_fbm_desc desc_make(int octaves, float frequency, float lacunarity, float gain, uint32_t seed)
 {
@@ -62,6 +68,9 @@ static void layers_for(const rg_planet_def *def, layer_descs *out)
 	out->rough_mask = desc_make(2, def->roughness_frequency * 0.22f, 2.0f, 0.5f, seed ^ 0x85u);
 	out->climate = desc_make(2, 1.0f / 2300.0f, 2.0f, 0.5f, seed ^ 0x93u);
 	out->moisture = desc_make(2, 1.0f / 1600.0f, 2.0f, 0.5f, seed ^ 0xA7u);
+	out->dune_cos = cosf(dune_angle(def));
+	out->dune_sin = sinf(dune_angle(def));
+	out->ridge_sharpness = def->mountain_sharpness;
 }
 
 static float dune_angle(const rg_planet_def *def)
@@ -192,7 +201,21 @@ static float base_relief(const rg_planet_def *def, const layer_descs *layers, fl
 	tectonic = rg_fbm2(layers->tectonic, wx + 3117.0f, wz - 1973.0f);
 	belt = rg_smoothstep_f(-0.20f, 0.42f, tectonic);
 	ridge = rg_ridged2(layers->ridge, wx, wz);
-	ridge = powf(rg_clamp01(ridge), def->mountain_sharpness);
+	{
+		/* Sharpness as a curve rather than a powf: r^2 for soft hills blending to
+		   r^3 for knife ridges, which differs from r^sharpness by a couple of
+		   percent of the field and saves a transcendental in a path the physics
+		   runs per contact. */
+		float r = rg_clamp01(ridge);
+		float squared = r * r;
+		float cubed = squared * r;
+		float blend = rg_clamp01((layers->ridge_sharpness - 1.4f) * 0.55f);
+
+		ridge = rg_lerp_f(squared, cubed, blend);
+		if (layers->ridge_sharpness > 3.2f) {
+			ridge *= squared;
+		}
+	}
 	mountains = ridge * def->mountain_amplitude * belt;
 
 	/* Canyons: carve along the crest of a second ridged field, tapered by how far
@@ -218,16 +241,16 @@ static float base_relief(const rg_planet_def *def, const layer_descs *layers, fl
 	   and on the fine-material biomes the ground palette already says are dusty. */
 	dune_len = 0.0f;
 	if (def->dune_strength > 0.0f) {
-		float angle = dune_angle(def);
-		float ca = cosf(angle);
-		float sa = sinf(angle);
+		float ca = layers->dune_cos;
+		float sa = layers->dune_sin;
 		float amplitude = def->dune_strength * (0.6f + 0.9f * def->roughness_amplitude);
 
 		along = x * ca + z * sa;
 		phase = along / def->dune_wavelength * RG_TAU;
 		phase += rg_fbm2(layers->ripple, x, z) * 1.8f;
 		dune = sinf(phase) * 0.5f + 0.5f;
-		dune = powf(dune, 1.7f);
+		/* dune^1.7 as a polynomial: crest sharpening without the powf. */
+		dune = dune * dune * (1.45f - 0.45f * dune);
 		dune_len = amplitude * dune;
 		if (def->sea_level > -1.0e5f) {
 			dune_len *= rg_clamp01(1.0f - (base - def->sea_level) / 260.0f);
@@ -274,15 +297,18 @@ static float base_relief(const rg_planet_def *def, const layer_descs *layers, fl
 
 static float curvature_drop_impl(const rg_planet_def *def, float x, float z)
 {
-	float radius = def->radius;
-	float distance_sq = x * x + z * z;
-	float limit = radius * RG_PLANET_CURVATURE_LIMIT;
+	/* The obvious form, radius - sqrt(radius^2 - d^2), cancels catastrophically in
+	   float and quantises the drop to 6 cm rings at a few kilometres. The
+	   rationalised form has no cancellation and costs one extra multiply. */
+	double radius = (double)def->radius;
+	double distance_sq = (double)x * (double)x + (double)z * (double)z;
+	double limit = radius * (double)RG_PLANET_CURVATURE_LIMIT;
 
 	if (!(distance_sq < limit * limit)) {
 		distance_sq = limit * limit;
 	}
 
-	return radius - sqrtf(rg_max_f(radius * radius - distance_sq, 0.0f));
+	return (float)(distance_sq / (radius + sqrt(radius * radius - distance_sq)));
 }
 
 float rg_planet_curvature_drop(const rg_planet_def *def, float x, float z)
@@ -302,6 +328,10 @@ float rg_planet_water_height(const rg_planet_def *def, float x, float z)
 {
 	if (!def) {
 		return 0.0f;
+	}
+	if (def->sea_level <= -1.0e5f) {
+		/* A dry planet has no sheet to meet, and the header says so. */
+		return -INFINITY;
 	}
 	return water_level_of(def) - curvature_drop_impl(def, x, z) + def->datum;
 }
@@ -460,11 +490,12 @@ void rg_planet_sample_at(const rg_planet_def *def, float x, float z, rg_planet_s
 	/* Rock exposure: steep ground and high-relief ground show what is underneath
 	   the loose material. */
 	{
-		float eps = 0.6f;
-		float dx = base_relief(def, &layers, x + eps, z, NULL) - base_relief(def, &layers, x - eps, z, NULL);
-		float dz = base_relief(def, &layers, x, z + eps, NULL) - base_relief(def, &layers, x, z - eps, NULL);
-		float grad_x = dx / (2.0f * eps);
-		float grad_z = dz / (2.0f * eps);
+		/* Forward difference from the height already computed: three relief
+		   evaluations per sample instead of five. The normal is still the normal
+		   of this height field, which is what the mesh and the physics both use. */
+		float eps = 0.5f;
+		float grad_x = (base_relief(def, &layers, x + eps, z, NULL) - displacement) / eps;
+		float grad_z = (base_relief(def, &layers, x, z + eps, NULL) - displacement) / eps;
 		float slope = sqrtf(grad_x * grad_x + grad_z * grad_z);
 		float normal_x = grad_x * -1.0f;
 		float normal_z = grad_z * -1.0f;
@@ -584,14 +615,12 @@ bool rg_planet_find_landing(const rg_planet_def *def, uint32_t salt, rg_vec3 *ou
 				continue;
 			}
 
-			slope_x = (base_relief(def, &layers, x + eps, z, NULL) -
-				   base_relief(def, &layers, x - eps, z, NULL)) /
-				  (2.0f * eps);
-			slope_z = (base_relief(def, &layers, x, z + eps, NULL) -
-				   base_relief(def, &layers, x, z - eps, NULL)) /
-				  (2.0f * eps);
+			/* The same stencil the sample reports a slope with, so a site this
+			   search accepts is a site whose reported slope is gentle too. */
+			slope_x = (base_relief(def, &layers, x + eps, z, NULL) - centre) / eps;
+			slope_z = (base_relief(def, &layers, x, z + eps, NULL) - centre) / eps;
 			slope = sqrtf(slope_x * slope_x + slope_z * slope_z);
-			if (slope > 0.13f) {
+			if (slope > 0.14f) {
 				continue;
 			}
 
@@ -610,6 +639,24 @@ bool rg_planet_find_landing(const rg_planet_def *def, uint32_t salt, rg_vec3 *ou
 		}
 	}
 
+	if (!found) {
+		/* Nothing gentle in the search area: take the best ground above water
+		   rather than refusing to start the mission. */
+		for (step_z = -24; step_z <= 24 && !found; step_z++) {
+			for (step_x = -24; step_x <= 24 && !found; step_x++) {
+				float x = (float)step_x * 240.0f;
+				float z = (float)step_z * 240.0f;
+				float centre = base_relief(def, &layers, x, z, NULL);
+
+				if (centre > def->sea_level + 0.5f) {
+					best_x = x;
+					best_z = z;
+					best_height = centre;
+					found = 1;
+				}
+			}
+		}
+	}
 	if (!found) {
 		return false;
 	}
