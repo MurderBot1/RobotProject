@@ -1501,7 +1501,11 @@ static bool demo_render_frame(rg_game *game, double frame_seconds)
 	}
 
 	rg_game_frame_rate(game, &average_fps, NULL);
-	demo_draw_overlay(game, average_fps);
+	/* A capture is a frame someone judges on its own, so it carries no debug
+	 * overlay: fps, draw counts and the asset line are for the live window. */
+	if (game->config.capture_file == NULL && game->config.capture_dir == NULL) {
+		demo_draw_overlay(game, average_fps);
+	}
 
 	rg_gfx_frame_end(game->gfx);
 
