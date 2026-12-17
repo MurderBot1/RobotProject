@@ -98,10 +98,20 @@ rg_aabb rg_rover_body_bounds(const rg_rover_body *body);
 
 uint32_t rg_rover_body_material_count(const rg_rover_body *body, rg_rover_material material);
 
+/* Bit for one material, for the masks below. */
+#define RG_ROVER_MAT_BIT(material) (1u << (uint32_t)(material))
+
 /* Composes one node's parts into a single mesh in that node's frame, with tangents,
  * normals and UVs from the primitive generator. `scratch` is wiped per part, so any
- * arena of a few hundred kilobytes does. Returns false if the arena runs out. */
+ * arena of a few hundred kilobytes does. Returns false if the arena runs out.
+ *
+ * The `_material` form takes only the parts whose material has its bit set in
+ * `material_mask`, so one node can be split across the handful of draws a material needs. */
 bool rg_rover_body_node_mesh(const rg_rover_body *body, rg_rover_node node,
 			     rg_mesh_data *out_data, rg_arena *arena, rg_arena *scratch);
+
+bool rg_rover_body_node_mesh_material(const rg_rover_body *body, rg_rover_node node,
+				      uint32_t material_mask, rg_mesh_data *out_data,
+				      rg_arena *arena, rg_arena *scratch);
 
 #endif
