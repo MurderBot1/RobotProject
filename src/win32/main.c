@@ -91,7 +91,15 @@ static void argument_value(PWSTR command_line, const wchar_t *flag, wchar_t *buf
 	if (!found) {
 		return;
 	}
+	/* `--flag=value` and `--flag value` are the same thing, and neither depends
+	   on where the flag sits on the command line. */
 	found += wcslen(flag);
+	if (*found == L'=') {
+		found++;
+	}
+	while (*found == L' ') {
+		found++;
+	}
 	while (found[length] && found[length] != L' ' && found[length] != L'"' &&
 	       length + 1 < capacity) {
 		buffer[length] = found[length];
@@ -100,9 +108,13 @@ static void argument_value(PWSTR command_line, const wchar_t *flag, wchar_t *buf
 	buffer[length] = L'\0';
 }
 
+/* Reads a path argument. A quoted path may contain spaces; an unquoted one ends
+   at the next space, so `--capture frame.png --size 2560x1440 --scene noon`
+   parses the way it reads the way everything else on the command line does. */
 static void argument_path(PWSTR command_line, const wchar_t *flag, wchar_t *buffer, size_t capacity)
 {
 	const wchar_t *found = find_argument(command_line, flag);
+	bool quoted = false;
 	size_t length = 0;
 
 	buffer[0] = L'\0';
@@ -117,9 +129,11 @@ static void argument_path(PWSTR command_line, const wchar_t *flag, wchar_t *buff
 		found++;
 	}
 	if (*found == L'"') {
+		quoted = true;
 		found++;
 	}
-	while (found[length] && found[length] != L'"' && length + 1 < capacity) {
+	while (found[length] && length + 1 < capacity &&
+	       (quoted ? found[length] != L'"' : found[length] != L' ' && found[length] != L'"')) {
 		buffer[length] = found[length];
 		length++;
 	}

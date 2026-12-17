@@ -32,6 +32,10 @@
 #define MAX_POINT_LIGHTS 64
 #define FRAME_HISTORY 240
 #define CAPTURE_WARMUP_FRAMES 48
+/* Prerolling frames are cheap, so a frame budget is not a time budget: at
+   preroll speed 3000 frames pass in about three seconds, which is less than
+   the 2048 texture set takes to generate. Wait on the clock instead. */
+#define CAPTURE_READY_TIMEOUT_MS 120000u
 #define CAPTURE_SETTLE_FRAMES 6
 
 typedef struct {
@@ -41,35 +45,6 @@ typedef struct {
 	float origin_z;
 	uint32_t lod;
 } rg_chunk;
-
-typedef struct {
-	const char *name;
-	float elevation_deg;
-	float azimuth_deg;
-	rg_vec3 sun_color;
-	float sun_intensity;
-	rg_vec3 zenith;
-	rg_vec3 horizon;
-	rg_vec3 ground;
-	float rayleigh;
-	float turbidity;
-	float cloud_coverage;
-	float exposure;
-	float camera_dx;
-	float camera_dz;
-	float camera_height;
-	bool map_inset;
-	bool look_downhill;
-	/* When set, the camera is placed here instead of hunting for a ridge. */
-	bool anchored;
-	rg_vec3 anchor_eye;
-	rg_vec3 anchor_look;
-	float fog_density;
-	/* Azimuth to look along, and how far down; negative azimuth means "aim at the
-	   lowest ground nearby", which is how a shot finds a valley on its own. */
-	float look_azimuth_deg;
-	float look_pitch_deg;
-} rg_shot;
 
 struct rg_game {
 	void *window;
@@ -136,6 +111,7 @@ struct rg_game {
 	bool capture_done;
 	bool capture_ready;
 	uint32_t capture_preroll;
+	uint64_t capture_started_ms;
 	uint32_t capture_index;
 	uint32_t capture_wait;
 	double capture_clock;
@@ -144,7 +120,15 @@ struct rg_game {
 	uint32_t pass_mask;
 	bool has_audio;
 	rg_voice ambient_voice;
+
+	/* The showcase scene this run shoots. Resolved from the generated table. */
+	const rg_demo_scene *scene_desc;
+	uint32_t scene_index;
 };
+
+/* The demo is a single instance per process, and the scene host helpers below
+   are called from scene files that have no handle of their own. */
+static rg_game *g_demo;
 
 /* --- asset sink: the only place the asset layer meets the device --- */
 
@@ -213,10 +197,29 @@ static rg_vec3 sun_direction(float elevation_deg, float azimuth_deg)
 	return rg_v3_normalize(direction);
 }
 
-/* Picks an eye point on the highest ground within a radius and aims it at the
-   lowest, which is how every showcase frame gets a view that shows distance. */
-static void pick_viewpoint(const rg_game *game, float centre_x, float centre_z, float radius,
-			   float eye_height, rg_vec3 *out_eye, rg_vec3 *out_look)
+/* --- scene host ------------------------------------------------------------
+ *
+ * The demo owns the frame, the views, the terrain and the content pipeline; a
+ * scene file decides where to stand and what to look at, and these are the only
+ * doors it needs. Every height here is resolved against the generated terrain at
+ * call time, never against a number sampled once and baked into a table.
+ */
+
+#define SCENE_EYE_HEIGHT 1.75f
+
+static void scene_camera_set(rg_vec3 eye, float yaw, float pitch)
+{
+	g_demo->player_position = rg_v3(eye.x, eye.y - SCENE_EYE_HEIGHT, eye.z);
+	g_demo->player_previous = g_demo->player_position;
+	rg_phys_character_init(&g_demo->character, g_demo->player_position, 0.45f, 1.8f);
+	g_demo->yaw = yaw;
+	g_demo->pitch = pitch;
+}
+
+/* The highest ground and the lowest ground within a radius of a centre, which is
+   how a showcase frame gets a foreground ridge and a valley to look across. */
+static void pick_viewpoint(float centre_x, float centre_z, float radius, float eye_height,
+			   rg_vec3 *out_eye, rg_vec3 *out_look)
 {
 	const int samples = 48;
 	float best_height = -1e9f;
@@ -231,13 +234,16 @@ static void pick_viewpoint(const rg_game *game, float centre_x, float centre_z, 
 			float v = ((float)iz / (float)(samples - 1)) * 2.0f - 1.0f;
 			float x = centre_x + u * radius;
 			float z = centre_z + v * radius;
-			float height = terrain_at(game, x, z);
+			float height = terrain_at(g_demo, x, z);
 
 			if (height > best_height) {
 				best_height = height;
 				best = rg_v3(x, height, z);
 			}
-			if (height < lowest_height && rg_v3_length_sq(rg_v3_sub(rg_v3(x, 0.0f, z), rg_v3(centre_x, 0.0f, centre_z))) < radius * radius * 0.5f) {
+			if (height < lowest_height &&
+			    rg_v3_length_sq(rg_v3_sub(rg_v3(x, 0.0f, z),
+						      rg_v3(centre_x, 0.0f, centre_z))) <
+				    radius * radius * 0.5f) {
 				lowest_height = height;
 				lowest = rg_v3(x, height, z);
 			}
@@ -248,33 +254,148 @@ static void pick_viewpoint(const rg_game *game, float centre_x, float centre_z, 
 	*out_look = rg_v3(lowest.x, lowest.y + 12.0f, lowest.z);
 }
 
-/* --- content --- */
+static void scene_aim_view(rg_gfx_frame *frame, rg_vec3 eye, rg_vec3 look, float fov_deg)
+{
+	rg_gfx_view *view;
+	rg_camera camera;
+	rg_vec3 direction;
+	float horizontal;
+	float yaw;
+	float pitch;
+	float aspect;
 
-static const rg_shot shots[] = {
-	/* Debug frame: fixed camera, a ring of generated geometry at known distance,
-	   fog off. Used while tuning the shading path. */
-	{ "scene-00-closeup", 34.0f, 210.0f, { 1.0f, 0.95f, 0.88f }, 2.1f,
-	  { 0.16f, 0.32f, 0.62f }, { 0.74f, 0.82f, 0.92f }, { 0.30f, 0.27f, 0.24f }, 1.0f, 2.0f, 0.25f,
-	  1.15f, 0.0f, 0.0f, 6.0f, false, false, true, { 0.0f, 12.0f, 30.0f }, { 0.0f, 6.0f, 0.0f }, 0.0f,
-	  -1.0f, 0.0f },
-	/* A low sunrise across eroded ridges: the frame that shows off long shadows,
-	   the atmosphere gradient and the terrain detail up close. */
-	{ "scene-01-sunrise", 7.5f, 96.0f, { 1.0f, 0.62f, 0.34f }, 3.6f,
-	  { 0.14f, 0.26f, 0.54f }, { 0.98f, 0.70f, 0.47f }, { 0.24f, 0.21f, 0.18f }, 1.6f, 2.4f, 0.30f,
-	  1.55f, -40.0f, 20.0f, 2.4f, false, false, false, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, 0.0f,
-	  96.0f, -6.0f },
-	/* High sun on a plateau rim, looking along a valley: shadow quality, SSAO and
-	   specular response from the rock at close range. */
-	{ "scene-02-noon", 54.0f, 140.0f, { 1.0f, 0.96f, 0.90f }, 2.1f,
-	  { 0.13f, 0.31f, 0.62f }, { 0.72f, 0.80f, 0.90f }, { 0.30f, 0.27f, 0.24f }, 1.0f, 1.8f, 0.22f,
-	  1.15f, 70.0f, -60.0f, 3.0f, false, false, false, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, 0.0f,
-	  300.0f, -9.0f },
-	/* Dusk, with the squad map inset in the corner: proves the multi-view path. */
-	{ "scene-03-dusk-map", 3.0f, 250.0f, { 1.0f, 0.45f, 0.26f }, 4.2f,
-	  { 0.09f, 0.15f, 0.36f }, { 0.60f, 0.36f, 0.44f }, { 0.16f, 0.14f, 0.14f }, 2.1f, 3.0f, 0.42f,
-	  1.75f, 20.0f, 110.0f, 2.2f, true, true, false, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, 0.0f,
-	  210.0f, -7.0f },
-};
+	if (!frame || frame->view_count == 0) {
+		return;
+	}
+
+	direction = rg_v3_normalize(rg_v3_sub(look, eye));
+	horizontal = sqrtf(direction.x * direction.x + direction.z * direction.z);
+	yaw = atan2f(-direction.x, -direction.z);
+	pitch = atan2f(direction.y, horizontal > 1e-5f ? horizontal : 1e-5f);
+
+	view = &frame->views[0];
+	aspect = view->height > 0.0f ? view->width / view->height : 1.0f;
+	camera.position = eye;
+	camera.rotation = rg_quat_yaw_pitch_roll(yaw, pitch, 0.0f);
+	camera.fov_y = fov_deg > 0.0f ? fov_deg * RG_DEG_TO_RAD : view->fov_y;
+	camera.z_near = view->z_near;
+	camera.z_far = view->z_far;
+	camera.kind = RG_VIEW_FIRST_PERSON;
+
+	view->view = rg_camera_view_matrix(&camera);
+	view->projection = rg_camera_projection_matrix(&camera, aspect);
+	view->view_projection = rg_mat4_mul(view->projection, view->view);
+	view->position = camera.position;
+	view->rotation = camera.rotation;
+	view->fov_y = camera.fov_y;
+
+	scene_camera_set(eye, yaw, pitch);
+}
+
+void rg_demo_scene_aim(rg_gfx_frame *frame, rg_vec3 eye, rg_vec3 look, float fov_deg)
+{
+	rg_vec3 ground_eye;
+	rg_vec3 ground_look;
+
+	if (!frame || !g_demo) {
+		return;
+	}
+
+	ground_eye = rg_v3(eye.x, terrain_at(g_demo, eye.x, eye.z) + eye.y, eye.z);
+	ground_look = rg_v3(look.x, terrain_at(g_demo, look.x, look.z) + look.y, look.z);
+	scene_aim_view(frame, ground_eye, ground_look, fov_deg);
+}
+
+void rg_demo_scene_aim_ridge(rg_gfx_frame *frame, float x, float z, float radius,
+			     float eye_height, float azimuth_deg, float pitch_deg, float fov_deg)
+{
+	float azimuth = azimuth_deg * RG_DEG_TO_RAD;
+	float pitch = pitch_deg * RG_DEG_TO_RAD;
+	rg_vec3 eye;
+	rg_vec3 unused_look;
+	rg_vec3 direction;
+	rg_vec3 look;
+
+	if (!frame || !g_demo) {
+		return;
+	}
+
+	pick_viewpoint(x, z, radius, eye_height, &eye, &unused_look);
+	direction = rg_v3(cosf(pitch) * sinf(azimuth), sinf(pitch), cosf(pitch) * cosf(azimuth));
+	look = rg_v3_add(eye, rg_v3_scale(direction, 260.0f));
+	scene_aim_view(frame, eye, look, fov_deg);
+}
+
+bool rg_demo_scene_add_map(rg_gfx_frame *frame)
+{
+	rg_views *views;
+	uint32_t width;
+	uint32_t height;
+
+	if (!frame || !g_demo || frame->view_count == 0 || frame->view_count >= RG_GFX_MAX_VIEWS) {
+		return false;
+	}
+
+	views = g_demo->views;
+	width = (uint32_t)frame->views[0].width;
+	height = (uint32_t)frame->views[0].height;
+
+	rg_views_update_map(views, g_demo->view_map, frame->views[0].position, 0.0f, 460.0f);
+	if (!rg_views_to_gfx(views, g_demo->view_map, width, height, &frame->views[frame->view_count])) {
+		return false;
+	}
+	frame->view_count++;
+	return true;
+}
+
+void rg_demo_scene_sky(rg_gfx_frame *frame, const rg_demo_sky *sky)
+{
+	rg_gfx_frame_params *params;
+
+	if (!frame || !sky) {
+		return;
+	}
+
+	params = &frame->params;
+	params->direction = sun_direction(sky->elevation_deg, sky->azimuth_deg);
+	params->color = sky->sun_color;
+	params->intensity = sky->sun_intensity;
+	params->atmosphere_zenith = sky->zenith;
+	params->atmosphere_horizon = sky->horizon;
+	params->atmosphere_ground = sky->ground;
+	params->atmosphere_rayleigh = sky->rayleigh;
+	params->atmosphere_turbidity = sky->turbidity;
+	params->cloud_coverage = sky->cloud_coverage;
+	params->exposure = sky->exposure;
+	params->fog_density = sky->fog_density;
+}
+
+float rg_demo_terrain_height(float x, float z)
+{
+	return g_demo ? terrain_at(g_demo, x, z) : 0.0f;
+}
+
+rg_vec3 rg_demo_terrain_normal(float x, float z)
+{
+	return g_demo ? terrain_normal_at(g_demo, x, z) : rg_v3(0.0f, 1.0f, 0.0f);
+}
+
+rg_assets *rg_demo_assets(void)
+{
+	return g_demo ? g_demo->assets : NULL;
+}
+
+rg_scene *rg_demo_world(void)
+{
+	return g_demo ? g_demo->scene : NULL;
+}
+
+rg_gfx *rg_demo_gfx(void)
+{
+	return g_demo ? g_demo->gfx : NULL;
+}
+
+/* --- content --- */
 
 static void request_textures(rg_game *game)
 {
@@ -543,6 +664,8 @@ static void configure_terrain(rg_game *game)
 	game->terrain.base_height = 0.0f;
 }
 
+static void select_scene(rg_game *game, uint32_t index);
+
 rg_game *rg_demo_create(void *native_window, const rg_game_config *config)
 {
 	rg_game *game;
@@ -689,14 +812,25 @@ rg_game *rg_demo_create(void *native_window, const rg_game_config *config)
 	request_geometry(game);
 
 	game->pass_mask = RG_GFX_PASS_DEFAULT;
-	game->params.cloud_coverage = 0.30f;
-	game->params.cloud_sharpness = 0.55f;
-	game->params.fog_density = 0.0018f;
 	game->params.fog_height_falloff = 0.06f;
 	game->params.fog_max = 0.92f;
+	game->params.cloud_sharpness = 0.55f;
+	g_demo = game;
+
+	/* Interactive runs start in the first scene and then let the player walk: the
+	   scene camera hook runs every frame only for a capture, where the frame is
+	   the scene's. */
+	select_scene(game, 0);
+
+	/* The marker is what premake5.lua greps for after linking: it proves the object
+	   that ran is the one built from this source, not a stale copy in the archive. */
+	rg_diag_log("demo: rg-demo-scene-registry, %u scenes", rg_demo_scene_count);
 
 	if (game->capture_mode) {
-		rg_diag_log("demo: capture run into %s", config->capture_dir);
+		rg_diag_log("demo: capture run into %s, scene %s, %u frames",
+			    config->capture_file ? config->capture_file : config->capture_dir,
+			    config->capture_scene ? config->capture_scene : "(first)",
+			    config->capture_frames);
 	}
 
 	return game;
@@ -803,24 +937,12 @@ static void demo_tick(void *context, double dt)
 	rg_scene_flush_destroys(game->scene);
 }
 
-/* --- frame params for a shot --- */
+/* --- frame params --- */
 
-static void apply_shot(rg_game *game, const rg_shot *shot)
+/* Everything a frame needs that is not the scene's business: shadow, SSAO,
+   bloom and grade. Scenes set the sun, the sky and the fog over the top. */
+static void base_frame_params(rg_gfx_frame_params *params)
 {
-	rg_gfx_frame_params *params = &game->params;
-	rg_vec3 eye;
-	rg_vec3 look;
-
-	params->direction = sun_direction(shot->elevation_deg, shot->azimuth_deg);
-	params->color = shot->sun_color;
-	params->intensity = shot->sun_intensity;
-	params->atmosphere_zenith = shot->zenith;
-	params->atmosphere_horizon = shot->horizon;
-	params->atmosphere_ground = shot->ground;
-	params->atmosphere_rayleigh = shot->rayleigh;
-	params->atmosphere_turbidity = shot->turbidity;
-	params->cloud_coverage = shot->cloud_coverage;
-	params->exposure = shot->exposure;
 	params->cascade_split_lambda = 0.88f;
 	params->shadow_distance = 260.0f;
 	params->shadow_depth_bias = 0.0025f;
@@ -832,49 +954,23 @@ static void apply_shot(rg_game *game, const rg_shot *shot)
 	params->vignette = 0.35f;
 	params->saturation = 1.06f;
 	params->contrast = 1.03f;
+	params->fog_density = 0.0011f;
+}
 
-	if (shot->anchored) {
-		eye = rg_v3(shot->anchor_eye.x,
-			    terrain_at(game, shot->anchor_eye.x, shot->anchor_eye.z) + shot->anchor_eye.y,
-			    shot->anchor_eye.z);
-		look = rg_v3(shot->anchor_look.x,
-			     terrain_at(game, shot->anchor_look.x, shot->anchor_look.z) +
-				     shot->anchor_look.y,
-			     shot->anchor_look.z);
-	} else if (shot->look_azimuth_deg >= 0.0f) {
-		/* Find high ground near the given offset, then aim along the requested
-		   azimuth with a fixed downward tilt: the frame then holds a foreground
-		   slope, a valley and a sky, and the sun can be placed in view. */
-		rg_vec3 centre = rg_v3(shot->camera_dx, 0.0f, shot->camera_dz);
-		rg_vec3 unused_look;
-		float azimuth = shot->look_azimuth_deg * RG_DEG_TO_RAD;
-		float pitch = shot->look_pitch_deg * RG_DEG_TO_RAD;
-		rg_vec3 direction;
-
-		pick_viewpoint(game, centre.x, centre.z, 220.0f, shot->camera_height, &eye,
-			       &unused_look);
-		direction = rg_v3(cosf(pitch) * sinf(azimuth), sinf(pitch),
-				  cosf(pitch) * cosf(azimuth));
-		look = rg_v3_add(eye, rg_v3_scale(direction, 260.0f));
-	} else {
-		pick_viewpoint(game, shot->camera_dx, shot->camera_dz,
-			       shot->look_downhill ? 260.0f : 200.0f, shot->camera_height, &eye, &look);
+/* Selects a scene by index: its content is rebuilt now if the assets are
+   already resident, and its camera is applied on the next frame through its
+   frame hook, which sees the real render target size. */
+static void select_scene(rg_game *game, uint32_t index)
+{
+	if (index >= rg_demo_scene_count) {
+		index = 0;
 	}
-	params->fog_density = shot->fog_density >= 0.0f ? shot->fog_density : 0.0011f;
-
-	game->player_position = rg_v3(eye.x, eye.y - 1.75f, eye.z);
-	game->player_previous = game->player_position;
-	rg_phys_character_init(&game->character, game->player_position, 0.45f, 1.8f);
-
-	{
-		rg_vec3 direction = rg_v3_normalize(rg_v3_sub(look, eye));
-		float horizontal = sqrtf(direction.x * direction.x + direction.z * direction.z);
-
-		game->yaw = atan2f(-direction.x, -direction.z);
-		game->pitch = atan2f(direction.y, horizontal > 1e-5f ? horizontal : 1e-5f);
+	game->scene_index = index;
+	game->scene_desc = rg_demo_scenes[index];
+	if (game->scene_desc && game->scene_desc->reset && game->materials_ready) {
+		game->scene_desc->reset();
 	}
-
-	rg_views_set_enabled(game->views, game->view_map, shot->map_inset);
+	rg_diag_log("demo: scene %u is '%s'", index, game->scene_desc ? game->scene_desc->name : "?");
 }
 
 static void demo_update_views(rg_game *game, float alpha)
@@ -882,7 +978,7 @@ static void demo_update_views(rg_game *game, float alpha)
 	rg_vec3 eye = rg_v3_lerp(game->player_previous, game->player_position, alpha);
 	float speed;
 
-	eye.y += 1.75f;
+	eye.y += SCENE_EYE_HEIGHT;
 	rg_views_update_first_person(game->views, game->view_first_person, eye, game->yaw, game->pitch,
 				    0.0f);
 	rg_views_update_map(game->views, game->view_map, eye, 0.0f, 460.0f);
@@ -1014,6 +1110,9 @@ static bool demo_render_frame(rg_game *game, double frame_seconds)
 			rg_diag_log("demo: materials built, rock mesh %llu, chunk0 mesh %llu, %u chunks",
 				    (unsigned long long)game->mesh_rock,
 				    (unsigned long long)game->chunks[0].mesh, game->chunk_count);
+			if (game->scene_desc && game->scene_desc->reset) {
+				game->scene_desc->reset();
+			}
 		}
 	}
 
@@ -1033,8 +1132,7 @@ static bool demo_render_frame(rg_game *game, double frame_seconds)
 	demo_update_views(game, (float)rg_clock_alpha(&game->clock));
 
 	memset(&frame, 0, sizeof frame);
-	memset(&frame.params, 0, sizeof frame.params);
-	frame.params = game->params;
+	base_frame_params(&frame.params);
 	frame.point_lights = game->point_lights;
 	frame.point_light_count = game->point_light_count;
 	frame.pass_mask = game->pass_mask ? game->pass_mask : RG_GFX_PASS_DEFAULT;
@@ -1044,19 +1142,26 @@ static bool demo_render_frame(rg_game *game, double frame_seconds)
 		rg_views_to_gfx(game->views, game->view_first_person, width, height,
 				&frame.views[view_count++]);
 	}
-	if (rg_views_enabled(game->views, game->view_map)) {
-		rg_views_to_gfx(game->views, game->view_map, width, height,
-				&frame.views[view_count++]);
-	}
 	frame.view_count = view_count;
+
+	/* The scene runs here, with the default view already in place and the frame
+	   not yet begun: it owns the camera, the sky and the fog, and may append the
+	   squad map as a second view. Only a capture hands the camera to the scene;
+	   an interactive run keeps the camera the player is driving. */
+	if (game->capture_mode && game->scene_desc && game->scene_desc->frame) {
+		game->scene_desc->frame(&frame);
+	}
 
 	rg_gfx_frame_begin(game->gfx, &frame);
 
-	if (view_count > 0) {
+	if (frame.view_count > 0) {
 		demo_draw_scene(game, 0);
 	}
-	if (view_count > 1) {
+	if (frame.view_count > 1) {
 		demo_draw_scene(game, 1);
+	}
+	if (game->scene_desc && game->scene_desc->draw) {
+		game->scene_desc->draw(game->gfx, &frame.params);
 	}
 
 	rg_game_frame_rate(game, &average_fps, NULL);
@@ -1122,20 +1227,20 @@ static void ensure_directory(const char *path)
 
 /* Picks the scene a single-frame capture should shoot: by name when one was
    asked for, otherwise the first one. An unknown name is logged and falls back
-   to the first scene rather than failing silently. */
+   to the first scene rather than failing silently, so a typo in a capture
+   command shows up as a wrong picture and a log line, never as no picture. */
 static uint32_t capture_scene_index(const rg_game *game)
 {
-	const uint32_t shot_count = (uint32_t)(sizeof shots / sizeof shots[0]);
 	uint32_t i;
 
 	if (game->config.capture_scene && game->config.capture_scene[0]) {
-		for (i = 0; i < shot_count; i++) {
-			if (!strcmp(shots[i].name, game->config.capture_scene)) {
+		for (i = 0; i < rg_demo_scene_count; i++) {
+			if (!strcmp(rg_demo_scenes[i]->name, game->config.capture_scene)) {
 				return i;
 			}
 		}
 		rg_diag_log("demo: unknown scene '%s', capturing '%s' instead",
-			    game->config.capture_scene, shots[0].name);
+			    game->config.capture_scene, rg_demo_scenes[0]->name);
 	}
 	return 0;
 }
@@ -1145,14 +1250,14 @@ bool rg_game_frame(rg_game *game, rg_input *input, double frame_seconds)
 	game->input = input;
 
 	if (game->capture_mode) {
-		uint32_t shot_count = (uint32_t)(sizeof shots / sizeof shots[0]);
-		uint32_t shot_index = game->capture_index;
+		uint32_t scene_count = rg_demo_scene_count;
+		uint32_t scene_index = game->capture_index;
 		uint32_t warmup = CAPTURE_WARMUP_FRAMES;
 
 		/* Single-frame offscreen capture: one scene, one file. */
 		if (game->config.capture_file) {
-			shot_count = 1u;
-			shot_index = capture_scene_index(game);
+			scene_count = 1u;
+			scene_index = capture_scene_index(game);
 			warmup = game->config.capture_frames >= 8u ? game->config.capture_frames
 								   : CAPTURE_WARMUP_FRAMES;
 		}
@@ -1161,7 +1266,12 @@ bool rg_game_frame(rg_game *game, rg_input *input, double frame_seconds)
 		   uploaded, or the screenshots come out empty. */
 		if (!game->capture_ready) {
 			bool ready = game->materials_ready;
+			uint64_t now_ms = GetTickCount64();
+			uint64_t waited_ms;
 
+			if (game->capture_preroll == 0u) {
+				game->capture_started_ms = now_ms;
+			}
 			game->capture_preroll++;
 			if (ready) {
 				uint32_t i;
@@ -1173,21 +1283,27 @@ bool rg_game_frame(rg_game *game, rg_input *input, double frame_seconds)
 					}
 				}
 			}
-			if (ready || game->capture_preroll > 3000) {
+			waited_ms = now_ms - game->capture_started_ms;
+			if (ready) {
 				game->capture_ready = true;
-				rg_diag_log("demo: capture scene ready after %u frames",
-					    game->capture_preroll);
+				rg_diag_log("demo: capture scene ready after %u frames (%llu ms)",
+					    game->capture_preroll, (unsigned long long)waited_ms);
+			} else if (waited_ms > CAPTURE_READY_TIMEOUT_MS) {
+				game->capture_ready = true;
+				rg_diag_log("demo: capture shooting before the assets arrived "
+					    "(%llu ms); the frame will be incomplete",
+					    (unsigned long long)waited_ms);
 			}
 			return demo_render_frame(game, 1.0 / 60.0);
 		}
 
-		if (game->capture_index >= shot_count) {
+		if (game->capture_index >= scene_count) {
 			game->capture_done = true;
 			return false;
 		}
 
 		if (game->capture_wait == 0) {
-			apply_shot(game, &shots[shot_index]);
+			select_scene(game, scene_index);
 			game->capture_wait = warmup;
 			game->capture_clock = 0.0;
 		} else {
@@ -1208,7 +1324,7 @@ bool rg_game_frame(rg_game *game, rg_input *input, double frame_seconds)
 				ensure_parent_directory(path);
 			} else {
 				snprintf(path, sizeof path, "%s/%s.png", game->config.capture_dir,
-					    shots[shot_index].name);
+					    rg_demo_scenes[scene_index]->name);
 				ensure_directory(game->config.capture_dir);
 			}
 			if (rg_gfx_capture(game->gfx, path)) {
