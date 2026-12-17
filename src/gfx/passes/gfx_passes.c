@@ -520,6 +520,22 @@ bool rg_gfx_passes_render(rg_gfx *gfx)
 		rg_gfx_upload_frame(gfx, state);
 		rg_gfx_bind_viewport(state, view);
 		gfx->context->lpVtbl->OMSetRenderTargets(gfx->context, 1, rtvs, state->depth_dsv);
+		/* A view may carry a backdrop: its own rectangle is filled before anything of
+		   the view draws, clipped to that rectangle so the colour cannot spill across
+		   the frame. Alpha 0 is the sentinel for "no backdrop", which is every view
+		   that does not ask for one, so those render exactly as they did before. */
+		if (view->backdrop.w > 0.0f && gfx->context1) {
+			D3D11_RECT rect;
+			const float colour[4] = { view->backdrop.x, view->backdrop.y, view->backdrop.z,
+						  view->backdrop.w };
+
+			rect.left = (LONG)(view->x + 0.5f);
+			rect.top = (LONG)(view->y + 0.5f);
+			rect.right = (LONG)(view->x + view->width + 0.5f);
+			rect.bottom = (LONG)(view->y + view->height + 0.5f);
+			gfx->context1->lpVtbl->ClearView(gfx->context1, (ID3D11View *)state->hdr_msaa_rtv,
+							 colour, &rect, 1);
+		}
 
 		if (pass_mask & RG_GFX_PASS_OPAQUE) {
 			rg_gfx_opaque_render(gfx, state, i, prepass);

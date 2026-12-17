@@ -402,6 +402,7 @@ bool rg_views_to_gfx(const rg_views *views, rg_view_id id, uint32_t size_x, uint
 	out_view->width = width;
 	out_view->height = height;
 
+	out_view->backdrop = rg_v4(0.0f, 0.0f, 0.0f, 0.0f);
 	out_view->flags = views->overlay_flags[id];
 	if (state->primary) {
 		out_view->flags |= RG_VIEW_PRIMARY;

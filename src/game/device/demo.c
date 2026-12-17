@@ -48,6 +48,10 @@ typedef struct {
 struct rg_game {
 	void *window;
 	rg_game_config config;
+	/* The squad-map inset, in pixels, as submitted this frame: the overlay draws its
+	   panel and border over exactly this rectangle. */
+	float map_x, map_y, map_w, map_h;
+	bool map_shown;
 
 	rg_gfx *gfx;
 	rg_audio *audio;
@@ -350,6 +354,12 @@ bool rg_demo_scene_add_map(rg_gfx_frame *frame)
 	if (!rg_views_to_gfx(views, g_demo->view_map, width, height, &frame->views[frame->view_count])) {
 		return false;
 	}
+	frame->views[frame->view_count].backdrop = rg_v4(0.015f, 0.020f, 0.026f, 1.0f);
+	g_demo->map_x = frame->views[frame->view_count].x;
+	g_demo->map_y = frame->views[frame->view_count].y;
+	g_demo->map_w = frame->views[frame->view_count].width;
+	g_demo->map_h = frame->views[frame->view_count].height;
+	g_demo->map_shown = true;
 	frame->view_count++;
 	return true;
 }
@@ -1398,6 +1408,22 @@ static void demo_draw_overlay(rg_game *game, double average_fps)
 		    (unsigned long long)assets.cache_hits);
 	rg_gfx_text(game->gfx, 14.0f, y, 1.5f, dim, line);
 
+	if (game->map_shown) {
+		/* A viewport of the same world is opaque, so a panel behind it would never be
+		 * seen: the inset is framed the way a HUD frames one — a scrim over it to
+		 * drop the sand below the readout's brightness, and a hairline border that
+		 * gives it an edge. Both are drawn here, over the map, in this order. */
+		rg_vec4 scrim = { 0.0f, 0.0f, 0.0f, 0.34f };
+		rg_vec4 edge = { 0.62f, 0.74f, 0.86f, 0.55f };
+
+		rg_gfx_rect(game->gfx, game->map_x, game->map_y, game->map_w, game->map_h, scrim);
+		rg_gfx_rect(game->gfx, game->map_x, game->map_y, game->map_w, 1.0f, edge);
+		rg_gfx_rect(game->gfx, game->map_x, game->map_y + game->map_h - 1.0f, game->map_w,
+			    1.0f, edge);
+		rg_gfx_rect(game->gfx, game->map_x, game->map_y, 1.0f, game->map_h, edge);
+		rg_gfx_rect(game->gfx, game->map_x + game->map_w - 1.0f, game->map_y, 1.0f,
+			    game->map_h, edge);
+	}
 	if (rg_views_enabled(game->views, game->view_map)) {
 		rg_gfx_rect(game->gfx, 14.0f, (float)rg_gfx_height(game->gfx) - 34.0f, 120.0f, 20.0f,
 			    (rg_vec4){ 0.0f, 0.0f, 0.0f, 0.35f });
@@ -1505,6 +1531,7 @@ static bool demo_render_frame(rg_game *game, double frame_seconds)
 		game->scene_desc->draw(game->gfx, &frame.params);
 	}
 
+	game->map_shown = false;
 	rg_game_frame_rate(game, &average_fps, NULL);
 	/* A capture is a frame someone judges on its own, so it carries no debug
 	 * overlay: fps, draw counts and the asset line are for the live window. */
