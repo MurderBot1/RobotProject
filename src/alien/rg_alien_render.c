@@ -3,6 +3,9 @@
 
 #include "rg_alien_render.h"
 
+#include "../core/asset/rg_mat.h"
+#include "../gfx/passes/gfx_shader.h"
+#include "../win32/diag.h"
 #include "rg_alien_material.h"
 
 #include <stdlib.h>
@@ -72,10 +75,34 @@ rg_alien_render *rg_alien_render_create(rg_gfx *gfx, rg_arena *arena, uint32_t c
 
 		/* Generated skin maps, not a tinted white texture: that is what made every
 		 * creature read as pale clay and then, once lit, as chrome. */
-		if (!rg_alien_maps_build(gfx, &surface, 512u, &render->maps[species])) {
-			render->maps[species].albedo = white;
-			render->maps[species].normal = flat_normal;
-			render->maps[species].orm = white;
+		{
+			/* One hide repeat per 0.5 m to 1.1 m of creature, so the scales
+			 * read at 1:1 on a stalker and stay fine on a hatchling: the
+			 * library's hide family was authored against a tile near 0.85 m. */
+			float tile = genome.body_radius * genome.scale * 1.8f;
+
+			if (tile < 0.45f) {
+				tile = 0.45f;
+			} else if (tile > 1.10f) {
+				tile = 1.10f;
+			}
+
+			/* The shared hide family is preferred, so an alien wears the same
+			 * surface detail as the rest of the world; the private generator is
+			 * the fallback when this build does not generate the family. */
+			if (rg_alien_maps_build_hide(gfx, &surface, tile, 512u,
+						     &render->maps[species])) {
+				rg_diag_log("alien hide: library family hide, tile %.3f m, "
+					    "species %u", (double)tile, species);
+			} else if (rg_alien_maps_build(gfx, &surface, 512u,
+						       &render->maps[species])) {
+				rg_diag_log("alien hide: FALLBACK generator, species %u",
+					    species);
+			} else {
+				render->maps[species].albedo = white;
+				render->maps[species].normal = flat_normal;
+				render->maps[species].orm = white;
+			}
 		}
 		memset(&desc, 0, sizeof(desc));
 		desc.shader = RG_SHADER_STANDARD;
@@ -84,10 +111,18 @@ rg_alien_render *rg_alien_render_create(rg_gfx *gfx, rg_arena *arena, uint32_t c
 		desc.orm = render->maps[species].orm;
 		desc.albedo_tint = rg_v4(1.0f, 1.0f, 1.0f, 1.0f);
 		desc.uv_scale = rg_v2(2.0f, 2.0f);
+		/* Triplanar at a world scale set by the creature's own size: the hide is
+		 * generated per metre, so a hatchling's scales stay smaller than a
+		 * titan's and no UV seam runs down the flank. */
+		desc.projection = RG_MATERIAL_PROJECTION_TRIPLANAR;
+		desc.world_uv_scale = 1.0f / (genome.body_radius * genome.scale * 1.8f);
+		desc.projection_sharpness = 8.0f;
+		desc.slope_blend = 0.8f;
 		/* Hide, not metal. The genome's roughness and metallic are hints for the
 		 * ORM map; passing them straight through made the creatures chrome. */
-		desc.roughness = 0.75f;
-		desc.metallic = surface.metallic * 0.2f;
+		/* The ORM map already carries the family's roughness and metalness. */
+		desc.roughness = 1.0f;
+		desc.metallic = 1.0f;
 		desc.normal_strength = 1.1f;
 		desc.emissive = surface.glow * 0.12f;
 		desc.opacity = 1.0f;

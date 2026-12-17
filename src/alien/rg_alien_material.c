@@ -2,6 +2,8 @@
 
 #include "rg_alien_material.h"
 
+#include "../core/asset/rg_mat.h"
+#include "../core/mem/rg_mem.h"
 #include "rg_alien_skin.h"
 
 #include <math.h>
@@ -245,6 +247,56 @@ bool rg_alien_maps_build(rg_gfx *gfx, const rg_alien_surface *surface, uint32_t 
 	free(orm);
 	return out->albedo != RG_TEXTURE_NONE && out->normal != RG_TEXTURE_NONE &&
 	       out->orm != RG_TEXTURE_NONE;
+}
+
+bool rg_alien_maps_build_hide(rg_gfx *gfx, const rg_alien_surface *surface, float tile_metres,
+			      uint32_t resolution, rg_alien_maps *out)
+{
+	rg_mat_desc desc;
+	rg_mat_maps maps;
+	rg_arena arena;
+	rg_texture_desc texture_desc;
+	uint32_t size;
+	bool built = false;
+
+	if (!gfx || !surface || !out) {
+		return false;
+	}
+	size = resolution < 64u ? 64u : (resolution > 1024u ? 1024u : resolution);
+	memset(out, 0, sizeof(*out));
+	if (!rg_arena_create(&arena, 512u * RG_MIB, "alien hide maps")) {
+		return false;
+	}
+	rg_mat_desc_default(RG_MAT_HIDE, &desc);
+	desc.seed = surface->pattern_seed;
+	desc.tint = surface->skin_albedo;
+	desc.accent = surface->shell_albedo;
+	desc.tile_metres = tile_metres > 0.02f ? tile_metres : 0.5f;
+	desc.normal_strength = 0.9f;
+	if (rg_mat_generate(&desc, size, &maps, &arena)) {
+		memset(&texture_desc, 0, sizeof(texture_desc));
+		texture_desc.width = maps.size;
+		texture_desc.height = maps.size;
+		texture_desc.generate_mips = true;
+		texture_desc.repeat = true;
+		texture_desc.format = RG_TEXTURE_RGBA8_SRGB;
+		texture_desc.debug_name = "alien hide albedo";
+		out->albedo = rg_gfx_texture_create(gfx, &texture_desc, maps.albedo, 0u);
+		texture_desc.format = RG_TEXTURE_RGBA8;
+		texture_desc.debug_name = "alien hide normal";
+		out->normal = rg_gfx_texture_create(gfx, &texture_desc, maps.normal, 0u);
+		texture_desc.debug_name = "alien hide orm";
+		out->orm = rg_gfx_texture_create(gfx, &texture_desc, maps.orm, 0u);
+		built = out->albedo != RG_TEXTURE_NONE && out->normal != RG_TEXTURE_NONE &&
+			out->orm != RG_TEXTURE_NONE;
+	}
+	rg_arena_release(&arena);
+	if (!built) {
+		out->albedo = RG_TEXTURE_NONE;
+		out->normal = RG_TEXTURE_NONE;
+		out->orm = RG_TEXTURE_NONE;
+	}
+	return built;
 }
 
 void rg_alien_maps_destroy(rg_gfx *gfx, rg_alien_maps *maps)
