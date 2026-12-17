@@ -150,15 +150,15 @@ release as newer, which is what you want while testing the updater.
    builds Debug and Release, checks that the version string is really in the
    executable, then runs the test runner in both configurations and requires the
    `0 failures` summary.
-2. **enqueue** — runs only when `build-test` succeeded on a non-draft pull request
-   **whose base is `main`**, and enables auto-merge
-   (`gh pr merge <n> --auto --merge`), which merges the pull request with a merge
-   commit once the required checks pass. It merges nothing itself. A stacked pull
-   request (base = another branch) is skipped on purpose; its owner retargets it
-   to `main` once the parent lands.
-3. **release** — runs when a pull request closes as merged into `main` and
-   dispatches `release.yml` for the merge commit. A merge made by the auto-merge
-   service starts no `push` workflow, which is why the release is started here.
+2. **enqueue** — runs only when `build-test` succeeded, then re-reads the pull
+   request and continues only if it is still open, not a draft, and based on
+   `main`. It enables auto-merge (`gh pr merge <n> --auto --merge`), which merges
+   the pull request with a merge commit once the required checks pass; it merges
+   nothing itself. A stacked pull request (base = another branch) is skipped on
+   purpose; its owner retargets it to `main` once the parent lands.
+3. **enqueue, second step** — waits for that merge, then dispatches
+   `release.yml` for `main`'s head. A merge made by the auto-merge service starts
+   no `push` workflow, which is why the release is started here.
 
 Both jobs use `GITHUB_TOKEN` with `contents: write`, `pull-requests: write` and
 `actions: write`. No personal access tokens and no repository secrets are
@@ -202,12 +202,21 @@ See [pipeline.md](pipeline.md) for the day-to-day workflow.
    resolves to it, attaching the executable as **`RobotGame.exe`** — a stable
    asset name the updater depends on.
 
-**One release per merge.** A merge-queue merge is performed by GitHub itself, not
-by the Actions `GITHUB_TOKEN`, so it fires the `push` event and this workflow
-runs exactly once per landing — the dispatch that used to compensate for
-`GITHUB_TOKEN` merges is gone and there is no other automatic path. The
-concurrency group (`release`, never cancelled) plus the "must be newer than
-`releases/latest`" check mean two overlapping runs cannot both publish.
+**One release per merge, and none when nothing changed.** Three triggers, one
+outcome:
+
+| Trigger | Why |
+| --- | --- |
+| `workflow_dispatch` from `ci.yml` | a merge made by the auto-merge service fires no `push`; the run that watched the merge starts the release |
+| `push` to `main` | a merge made by a person with their own token does fire `push` |
+| every 15 minutes (`schedule`) | publishes `main`'s head if it still carries no `vX.Y.Z` tag, so a cancelled or missing run cannot leave a landing with no release |
+
+Duplicates are impossible rather than unlikely: the first step skips a checkout
+that is not on `main` or already carries its tag, the concurrency group
+(`release`) is never cancelled, and the "must be newer than `releases/latest`"
+check refuses a version that is not an increment. Only the commit `main` points
+at is marked `--latest`; an older commit still publishes, so no merge goes
+without a build, but it cannot displace the newest one in the updater's view.
 
 ## Self-update
 

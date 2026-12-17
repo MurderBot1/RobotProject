@@ -138,6 +138,19 @@ end
 
 local test_sources = sorted(os.matchfiles("tests/test_*.c"))
 
+-- Every .c under tests/ is the runner, the generated registry, or a
+-- tests/test_<name>.c case file. Anything else would compile into the runner
+-- while none of its cases registered -- a silent coverage hole -- so it is an
+-- error, not a file that quietly does nothing.
+for _, path_under_test in ipairs(sorted(os.matchfiles("tests/**.c"))) do
+	if path_under_test ~= "tests/main.c"
+		and path_under_test:match("^tests/generated/") == nil
+		and path_under_test:match("^tests/test_[^/]*%.c$") == nil then
+		error(string.format(
+			"%s is not a test case file; a case file is tests/test_<name>.c", path_under_test))
+	end
+end
+
 -- Scan the code, not the comments and not the string literals: a case
 -- commented out stays out of the run, and a case named inside a string is text.
 -- Literals are stripped first, because a "/*" inside one would otherwise open a
