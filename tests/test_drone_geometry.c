@@ -259,7 +259,12 @@ RG_TEST(test_drone_geometry_reports_hardpoints)
 			RG_CHECK(sqrtf(offset.x * offset.x + offset.z * offset.z) <
 				 RG_DRONE_BLADE_REACH_LIMIT);
 		}
-		RG_CHECK_INT(blades, 6);
+		/* Per hub: two blades, each a root shank plus an inboard span section and
+		   two outboard ones that taper, thin and wash out toward the tip. The
+		   count is part accounting, not the bar: what has to hold is that every
+		   part is rotor material, sits above its hub and stays inside the reach
+		   limit, which the checks above already assert. */
+		RG_CHECK_INT(blades, 8);
 	}
 	for (index = 0; index < with_both.count; ++index) {
 		int rotor = (int)with_both.parts[index].rotor;
