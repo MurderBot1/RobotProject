@@ -739,7 +739,7 @@ static void build_aliens(rg_game *game)
 		for (uint32_t i = 0; i < sizeof order / sizeof order[0]; i++) {
 			rg_alien_genome_variant(order[i], 5150u, (i * 3u) % RG_ALIEN_MORPH_VARIANTS,
 						&genomes[i]);
-			offsets[i] = genomes[i].body_radius * genomes[i].scale * 2.4f;
+			offsets[i] = genomes[i].body_radius * genomes[i].scale * 3.4f;
 			half += offsets[i] * (i == 0 ? 1.0f : 2.0f);
 		}
 		cursor = -half * 0.5f;
@@ -1071,8 +1071,8 @@ static void apply_shot(rg_game *game, const rg_shot *shot)
 	if (!strcmp(shot->name, "scene-04-aliens")) {
 		rg_vec3 stage = rg_v3(game->alien_stage.x, 0.0f, game->alien_stage.y);
 
-		eye = rg_v3(stage.x, terrain_at(game, stage.x, stage.z + 5.5f) + 4.6f,
-			    stage.z + 5.5f);
+		eye = rg_v3(stage.x, terrain_at(game, stage.x, stage.z + 16.0f) + 6.5f,
+			    stage.z + 16.0f);
 		look = rg_v3(stage.x, terrain_at(game, stage.x, stage.z) + 1.3f, stage.z);
 	} else if (shot->anchored) {
 		eye = rg_v3(shot->anchor_eye.x,

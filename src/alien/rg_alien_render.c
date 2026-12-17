@@ -88,9 +88,12 @@ rg_alien_render *rg_alien_render_create(rg_gfx *gfx, rg_arena *arena, uint32_t c
 		for (uint32_t variant = 0; variant < RG_ALIEN_MORPH_VARIANTS; variant++) {
 			rg_alien_mesh *mesh = &render->sources[species][variant];
 			rg_mesh_bounds bounds;
-			rg_alien_genome morph = genome;
+			rg_alien_genome morph;
 
-			morph.variant = variant;
+			/* The whole body comes from the variant's own seed, so overwriting
+			 * `.variant` alone would build the same animal eight times and leave
+			 * every other instance's skeleton describing a different creature. */
+			rg_alien_genome_variant(species, 5150u, variant, &morph);
 			if (!rg_alien_mesh_build(arena, &morph, 0u, mesh)) {
 				continue;
 			}
@@ -152,7 +155,9 @@ bool rg_alien_render_place(rg_alien_render *render, const rg_alien_genome *genom
 	}
 	instance = &render->instances[render->count];
 	memset(instance, 0, sizeof(*instance));
-	instance->genome = *genome;
+	/* Take the variant's own genome, not the caller's: the mesh and the skeleton
+	 * have to describe the same animal or every limb skins to the wrong joint. */
+	rg_alien_genome_variant(genome->species, 5150u, variant, &instance->genome);
 	instance->source = &render->sources[genome->species][variant];
 	rg_alien_skeleton_build(&instance->genome, &instance->skeleton);
 	rg_alien_anim_init(&instance->genome, 31u + render->count, &instance->anim);
@@ -186,6 +191,13 @@ void rg_alien_render_tick(rg_alien_render *render, float dt, const rg_alien_grou
 
 	if (!render) {
 		return;
+	}
+	/* A vertex may reference a joint the skeleton does not have if a mesh and a
+	 * skeleton ever disagree; an identity palette makes that a wrong shape rather
+	 * than a read of stack garbage. */
+	memset(palette, 0, sizeof(palette));
+	for (uint32_t i = 0; i < RG_ALIEN_MAX_JOINTS; i++) {
+		palette[i] = rg_mat4_identity();
 	}
 	render->time += dt;
 	for (uint32_t i = 0; i < render->count; i++) {
