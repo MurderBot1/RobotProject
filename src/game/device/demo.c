@@ -124,6 +124,7 @@ struct rg_game {
 	/* The showcase scene this run shoots. Resolved from the generated table. */
 	const rg_demo_scene *scene_desc;
 	uint32_t scene_index;
+	bool scene_content_built;
 };
 
 /* The demo is a single instance per process, and the scene host helpers below
@@ -395,6 +396,16 @@ rg_gfx *rg_demo_gfx(void)
 	return g_demo ? g_demo->gfx : NULL;
 }
 
+rg_component_type rg_demo_transform_type(void)
+{
+	return g_demo ? g_demo->type_transform : (rg_component_type)0;
+}
+
+rg_component_type rg_demo_renderable_type(void)
+{
+	return g_demo ? g_demo->type_renderable : (rg_component_type)0;
+}
+
 /* --- content --- */
 
 static void request_textures(rg_game *game)
@@ -440,6 +451,91 @@ static void request_textures(rg_game *game)
 	game->asset_grass = rg_assets_request_texture(game->assets, &desc);
 }
 
+/* One description of the demo's terrain, used for both the chunk meshes the
+   scene is drawn from and the height props are stood on. Two descriptions of the
+   same ground is how a prop ends up floating over it. */
+static void demo_chunk_desc(const rg_game *game, uint32_t ix, uint32_t iz,
+			    rg_terrain_chunk_desc *out)
+{
+	memset(out, 0, sizeof *out);
+	out->seed = game->terrain.seed;
+	out->amplitude = game->terrain.amplitude;
+	out->frequency = game->terrain.frequency;
+	out->octaves = game->terrain.octaves;
+	out->ridged_mix = game->terrain.ridged_mix;
+	out->warp = game->terrain.warp;
+	out->base_height = game->terrain.base_height;
+	out->resolution = CHUNK_RESOLUTION;
+	out->size = CHUNK_SIZE;
+	out->lod = 0;
+	out->origin_x = ((float)ix - (float)(CHUNK_GRID - 1) * 0.5f) * CHUNK_SIZE;
+	out->origin_z = ((float)iz - (float)(CHUNK_GRID - 1) * 0.5f) * CHUNK_SIZE;
+}
+
+/* The height of the ground *as drawn* under a world point: the chunk covering it,
+   sampled through the same triangle interpolation its mesh has. Props stand on
+   this rather than on the analytic field, so a prop cannot hover over a mesh that
+   does not have the field's detail. */
+static float drawn_height(const rg_game *game, float x, float z)
+{
+	rg_terrain_chunk_desc desc;
+	float span = (float)CHUNK_GRID * CHUNK_SIZE;
+	int ix = (int)floorf((x + span * 0.5f) / CHUNK_SIZE);
+	int iz = (int)floorf((z + span * 0.5f) / CHUNK_SIZE);
+
+	if (ix < 0) {
+		ix = 0;
+	}
+	if (iz < 0) {
+		iz = 0;
+	}
+	if (ix >= CHUNK_GRID) {
+		ix = CHUNK_GRID - 1;
+	}
+	if (iz >= CHUNK_GRID) {
+		iz = CHUNK_GRID - 1;
+	}
+	demo_chunk_desc(game, (uint32_t)ix, (uint32_t)iz, &desc);
+	return rg_terrain_mesh_height(&desc, &game->terrain, x, z);
+}
+
+/* Cheap grounding check, run once the scenery exists: the analytic ground the
+   scene reasons about and the mesh ground it is drawn on must agree inside the
+   chunk grid. A field missing from the chunk description -- the way base_height
+   used to be -- shows up here as a gap rather than as props hanging in the air. */
+#define PROP_GROUND_TOLERANCE 0.75f
+
+static void check_prop_grounding(const rg_game *game)
+{
+	const uint32_t samples = 24;
+	float worst = 0.0f;
+	float x = 0.0f;
+	float z = 0.0f;
+	uint32_t i;
+
+	for (i = 0; i < samples; i++) {
+		float u = rg_hash_to_unit((float)i, 17.0f);
+		float v = rg_hash_to_unit((float)i, 31.0f);
+		float gap;
+
+		x = (u * 2.0f - 1.0f) * (float)CHUNK_GRID * CHUNK_SIZE * 0.46f;
+		z = (v * 2.0f - 1.0f) * (float)CHUNK_GRID * CHUNK_SIZE * 0.46f;
+		gap = fabsf(terrain_at(game, x, z) - drawn_height(game, x, z));
+		if (gap > worst) {
+			worst = gap;
+		}
+	}
+
+	if (worst > PROP_GROUND_TOLERANCE) {
+		rg_diag_log("demo: prop grounding is off by %.2f m at (%.1f, %.1f): the "
+			    "chunk description does not match the terrain the props use",
+			    (double)worst, (double)x, (double)z);
+	} else {
+		rg_diag_log("demo: prop grounding within %.2f m of the drawn ground",
+			    (double)worst);
+	}
+}
+
 static void request_geometry(rg_game *game)
 {
 	rg_primitive_desc primitive;
@@ -460,24 +556,12 @@ static void request_geometry(rg_game *game)
 	primitive.height = 2.4f;
 	game->asset_crystal_mesh = rg_assets_request_mesh(game->assets, &primitive);
 
-	memset(&chunk, 0, sizeof chunk);
-	chunk.seed = game->terrain.seed;
-	chunk.amplitude = game->terrain.amplitude;
-	chunk.frequency = game->terrain.frequency;
-	chunk.octaves = game->terrain.octaves;
-	chunk.ridged_mix = game->terrain.ridged_mix;
-	chunk.warp = game->terrain.warp;
-	chunk.resolution = CHUNK_RESOLUTION;
-	chunk.size = CHUNK_SIZE;
-	chunk.lod = 0;
-
 	game->chunk_count = 0;
 	for (iz = 0; iz < CHUNK_GRID; iz++) {
 		for (ix = 0; ix < CHUNK_GRID; ix++) {
 			rg_chunk *slot = &game->chunks[game->chunk_count];
 
-			chunk.origin_x = ((float)ix - (float)(CHUNK_GRID - 1) * 0.5f) * CHUNK_SIZE;
-			chunk.origin_z = ((float)iz - (float)(CHUNK_GRID - 1) * 0.5f) * CHUNK_SIZE;
+			demo_chunk_desc(game, ix, iz, &chunk);
 			slot->asset = rg_assets_request_terrain(game->assets, &chunk);
 			slot->mesh = RG_MESH_NONE;
 			slot->origin_x = chunk.origin_x;
@@ -510,7 +594,9 @@ static void spawn_anchor_props(rg_game *game)
 			rg_scene_destroy_deferred(game->scene, entity);
 			continue;
 		}
-		transform->local.position = rg_v3(x, terrain_at(game, x, z) + scale * 0.3f, z);
+		/* Stand the prop on the surface the mesh actually has here, not on the
+		   analytic field it approximates. */
+		transform->local.position = rg_v3(x, drawn_height(game, x, z) + scale * 0.3f, z);
 		transform->local.rotation =
 			rg_quat_axis_angle(rg_v3_normalize(rg_v3(angle, 0.4f, -angle)), angle * 1.7f);
 		transform->local.scale = rg_v3(scale, scale * 0.8f, scale);
@@ -547,7 +633,7 @@ static void spawn_scenery(rg_game *game)
 			continue;
 		}
 
-		transform->local.position = rg_v3(x, terrain_at(game, x, z) - scale * 0.35f, z);
+		transform->local.position = rg_v3(x, drawn_height(game, x, z) - scale * 0.35f, z);
 		transform->local.rotation = rg_quat_from_to(rg_v3(0.0f, 1.0f, 0.0f), normal);
 		transform->local.scale = rg_v3(scale * (1.0f + 0.5f * rg_hash_to_unit((float)seed, 7.0f)),
 					       scale * (0.7f + 0.5f * rg_hash_to_unit((float)seed, 11.0f)),
@@ -577,7 +663,7 @@ static void spawn_scenery(rg_game *game)
 			continue;
 		}
 
-		transform->local.position = rg_v3(x, terrain_at(game, x, z) + scale * 0.6f, z);
+		transform->local.position = rg_v3(x, drawn_height(game, x, z) + scale * 0.6f, z);
 		transform->local.rotation = rg_quat_axis_angle(
 			rg_v3_normalize(rg_v3(u - 0.5f, 0.2f, v - 0.5f)), u * RG_TAU);
 		transform->local.scale = rg_v3(scale * 0.5f, scale, scale * 0.5f);
@@ -589,8 +675,9 @@ static void spawn_scenery(rg_game *game)
 		renderable->visible = 1;
 	}
 
-	rg_scene_flush_destroys(game->scene);
+ 	rg_scene_flush_destroys(game->scene);
 	rg_scene_update_hierarchy(game->scene);
+	check_prop_grounding(game);
 }
 
 static void build_materials(rg_game *game)
@@ -612,7 +699,11 @@ static void build_materials(rg_game *game)
 	desc.orm = game->tex_orm;
 	desc.detail = game->tex_sand;
 	desc.albedo_tint = rg_v4(1.0f, 1.0f, 1.0f, 1.0f);
-	desc.uv_scale = rg_v2(16.0f, 16.0f);
+	/* Chunk UVs are world position over RG_TERRAIN_UV_METRES, so a scale of 1
+	   puts one 2048 texel block on 8 m of ground. At 16 the tile is half a
+	   metre, which is far finer than the mesh can show and resolves to the top
+	   mip: the ground turns into flat mush with no surface at all. */
+	desc.uv_scale = rg_v2(1.0f, 1.0f);
 	desc.roughness = 1.0f;
 	desc.metallic = 0.0f;
 	desc.normal_strength = 1.0f;
@@ -967,8 +1058,10 @@ static void select_scene(rg_game *game, uint32_t index)
 	}
 	game->scene_index = index;
 	game->scene_desc = rg_demo_scenes[index];
+	game->scene_content_built = false;
 	if (game->scene_desc && game->scene_desc->reset && game->materials_ready) {
 		game->scene_desc->reset();
+		game->scene_content_built = true;
 	}
 	rg_diag_log("demo: scene %u is '%s'", index, game->scene_desc ? game->scene_desc->name : "?");
 }
@@ -1112,8 +1205,16 @@ static bool demo_render_frame(rg_game *game, double frame_seconds)
 				    (unsigned long long)game->chunks[0].mesh, game->chunk_count);
 			if (game->scene_desc && game->scene_desc->reset) {
 				game->scene_desc->reset();
+				game->scene_content_built = true;
 			}
 		}
+	}
+
+	/* A scene selected before the assets were ready builds its content here. */
+	if (game->materials_ready && !game->scene_content_built && game->scene_desc &&
+	    game->scene_desc->reset) {
+		game->scene_desc->reset();
+		game->scene_content_built = true;
 	}
 
 	/* Chunk meshes appear as their jobs finish. */

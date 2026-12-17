@@ -30,7 +30,9 @@
 #define RG_DRONE_BLADE_RADIUS 0.18f
 /* Chord and thickness of a thin glass-fibre prop at that diameter. The chord is
    what makes the disc read as a blade rather than a bar at 1440p. */
-#define RG_DRONE_BLADE_CHORD 0.03f
+#define RG_DRONE_BLADE_CHORD 0.036f
+/* Degrees of bank about the span: 12 degrees is what a props pitch reads as. */
+#define RG_DRONE_BLADE_PITCH 0.21f
 #define RG_DRONE_BLADE_THICKNESS 0.006f
 
 /* 22 mm: an avionics and battery tray thick enough to read as a separate plate
@@ -87,13 +89,13 @@
    never on its gun. The skids are 0.62 m long, matching the hull, and 0.40 m apart
    so they straddle the turret and the rear camera. */
 #define RG_DRONE_SKID_HALF_SPAN 0.20f
-#define RG_DRONE_SKID_WIDTH 0.055f
+#define RG_DRONE_SKID_WIDTH 0.062f
 #define RG_DRONE_SKID_THICKNESS 0.028f
-#define RG_DRONE_SKID_LENGTH 0.62f
+#define RG_DRONE_SKID_LENGTH 0.54f
 /* 0.10 m of leg under the deck: enough to sit the gun clear of the ground, short
    enough that the skids do not read as landing legs of their own. */
 #define RG_DRONE_SKID_DEPTH 0.105f
-#define RG_DRONE_STRUT_SIZE 0.024f
+#define RG_DRONE_STRUT_SIZE 0.030f
 #define RG_DRONE_STRUT_OFFSET 0.19f
 
 /* Camera pods: a 0.05 m gimbal ball per feed with a 0.026 m lens disc on its face.
@@ -117,8 +119,9 @@
 #define RG_DRONE_SCANNER_DRUM_RADIUS 0.080f
 #define RG_DRONE_SCANNER_DRUM_HEIGHT 0.092f
 #define RG_DRONE_SCANNER_DRUM_RISE 0.022f
-#define RG_DRONE_SCANNER_BAND_RADIUS 0.083f
-#define RG_DRONE_SCANNER_BAND_HEIGHT 0.024f
+#define RG_DRONE_SCANNER_BAND_RADIUS 0.085f
+#define RG_DRONE_SCANNER_BAND_HEIGHT 0.032f
+#define RG_DRONE_SCANNER_BAND_PITCH 0.0f
 /* The window sits in the drum's upper third, not at its base: a saturated collar at
    the bottom read as a paint tin, a dark glass band high up reads as a sensor. */
 #define RG_DRONE_SCANNER_BAND_RISE 0.050f
@@ -138,16 +141,16 @@
 /* Turret. A 0.09 m yoke takes the gimbal bearings, a 0.072 m magazine block holds
    the rounds against the deck behind it, and a 0.016 m barrel reaches the muzzle
    brake whose front face is the muzzle point the module fires from. */
-#define RG_DRONE_TURRET_YOKE 0.115f
+#define RG_DRONE_TURRET_YOKE 0.128f
 #define RG_DRONE_TURRET_YOKE_HEIGHT 0.055f
-#define RG_DRONE_TURRET_MAGAZINE 0.085f
+#define RG_DRONE_TURRET_MAGAZINE 0.092f
 #define RG_DRONE_TURRET_MAGAZINE_DEPTH 0.09f
 #define RG_DRONE_TURRET_MAGAZINE_Z 0.09f
 /* 24 mm bore shroud on a 0.34 m barrel: at 1440p a 16 mm barrel disappeared between
    the skid legs and the whole module read as a grey crate. */
-#define RG_DRONE_TURRET_BARREL_RADIUS 0.024f
-#define RG_DRONE_TURRET_BRAKE_RADIUS 0.034f
-#define RG_DRONE_TURRET_BRAKE_LENGTH 0.05f
+#define RG_DRONE_TURRET_BARREL_RADIUS 0.026f
+#define RG_DRONE_TURRET_BRAKE_RADIUS 0.038f
+#define RG_DRONE_TURRET_BRAKE_LENGTH 0.062f
 /* Zero: the barrel is the gun line. A visually depressed barrel made the drawn
    muzzle and the point the module fires from disagree by 50 mm, which started every
    shot that far off the crosshair. The barrel reaches past the nose instead, which
@@ -513,18 +516,42 @@ static void build_rotors(const rg_drone *drone, rg_drone_geometry *out)
 		for (int blade = 0; blade < 2; ++blade) {
 			float phase = spin * drone->state.rotor_angle[index] +
 				      (float)blade * RG_HALF_PI;
-			rg_quat rotation = rg_quat_axis_angle(rg_v3(0.0f, 1.0f, 0.0f), phase);
-			rg_drone_part *part = push_part(out, RG_DRONE_PART_BOX,
-							RG_DRONE_MATERIAL_ROTOR);
+			rg_quat spin_rotation = rg_quat_axis_angle(rg_v3(0.0f, 1.0f, 0.0f), phase);
+			/* Prop blades are pitched, not flat plates: bank each blade about its own
+			   span so the leading edge cuts the air at an angle. Without it a rotor
+			   reads as a pair of sticks laid across a can. */
+			rg_quat pitch = rg_quat_axis_angle(rg_v3(1.0f, 0.0f, 0.0f),
+							 RG_DRONE_BLADE_PITCH * spin);
+			rg_quat rotation = rg_quat_mul(spin_rotation, pitch);
+			float inner = RG_DRONE_BLADE_RADIUS * 0.45f;
+			float outer = RG_DRONE_BLADE_RADIUS * 0.62f;
+			rg_drone_part *part;
 
+			/* Two span segments: a wide inboard section with most of the thrust and a
+			   narrower outboard one, so the disc has a taper rather than one rectangle. */
+			part = push_part(out, RG_DRONE_PART_BOX, RG_DRONE_MATERIAL_ROTOR);
 			if (!part) {
 				return;
 			}
 			part->transform.position =
-				rg_v3(hub.x, hub.y + RG_DRONE_BLADE_LIFT, hub.z);
+				rg_v3(hub.x + cosf(phase) * inner, hub.y + RG_DRONE_BLADE_LIFT,
+				      hub.z + sinf(phase) * inner);
 			part->transform.rotation = rotation;
-			part->size = rg_v3(RG_DRONE_BLADE_RADIUS * 2.0f, RG_DRONE_BLADE_THICKNESS,
+			part->size = rg_v3(inner * 2.0f, RG_DRONE_BLADE_THICKNESS,
 					   RG_DRONE_BLADE_CHORD);
+			part->rotor = (int8_t)index;
+
+			part = push_part(out, RG_DRONE_PART_BOX, RG_DRONE_MATERIAL_ROTOR);
+			if (!part) {
+				return;
+			}
+			part->transform.position = rg_v3(
+				hub.x + cosf(phase) * (inner + outer * 0.5f),
+				hub.y + RG_DRONE_BLADE_LIFT,
+				hub.z + sinf(phase) * (inner + outer * 0.5f));
+			part->transform.rotation = rotation;
+			part->size = rg_v3(outer, RG_DRONE_BLADE_THICKNESS,
+					   RG_DRONE_BLADE_CHORD * 0.74f);
 			part->rotor = (int8_t)index;
 
 			/* Blade root: a thicker shank where it leaves the hub, which reads as a
@@ -537,9 +564,10 @@ static void build_rotors(const rg_drone *drone, rg_drone_geometry *out)
 				hub.x + cosf(phase) * RG_DRONE_NACELLE_RADIUS * 0.55f,
 				hub.y + RG_DRONE_BLADE_LIFT,
 				hub.z + sinf(phase) * RG_DRONE_NACELLE_RADIUS * 0.55f);
-			part->transform.rotation = rotation;
+			part->transform.rotation = spin_rotation;
 			part->size = rg_v3(RG_DRONE_NACELLE_RADIUS * 1.1f, RG_DRONE_BLADE_THICKNESS,
 					   0.026f);
+			part->rotor = (int8_t)index;
 		}
 	}
 }
@@ -680,9 +708,13 @@ static void build_scanner(const rg_drone *drone, rg_drone_geometry *out)
 		      rg_v3(base.x, base.y + 0.010f, base.z), RG_DRONE_SCANNER_BASE_RADIUS * 0.86f,
 		      0.010f);
 
-	/* Drum body. */
-	emit_cylinder(out, RG_DRONE_MATERIAL_PAINT, rg_v3(base.x, drum_y, base.z),
+	/* Drum body in dark anodised structure with a painted collar at its foot, so the
+	   sensor head reads as hardware rather than a painted can. */
+	emit_cylinder(out, RG_DRONE_MATERIAL_ARM, rg_v3(base.x, drum_y, base.z),
 		      RG_DRONE_SCANNER_DRUM_RADIUS, RG_DRONE_SCANNER_DRUM_HEIGHT);
+	emit_cylinder(out, RG_DRONE_MATERIAL_PAINT,
+		      rg_v3(base.x, drum_y - RG_DRONE_SCANNER_DRUM_HEIGHT * 0.42f, base.z),
+		      RG_DRONE_SCANNER_DRUM_RADIUS * 1.04f, 0.016f);
 
 	/* Glass window band high on the drum, framed by two alloy rings. */
 	emit_cylinder(out, RG_DRONE_MATERIAL_ALLOY,

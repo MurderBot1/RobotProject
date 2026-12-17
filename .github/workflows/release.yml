@@ -3,6 +3,11 @@ name: Release
 on:
   push:
     branches: [main]
+  # Reconcile: every quarter hour, if main's head carries no release tag, publish
+  # it. This is what makes "never zero releases" true even when the run that
+  # watched a merge is cancelled, or a landing happened without one.
+  schedule:
+    - cron: "*/15 * * * *"
   workflow_dispatch:
     inputs:
       ref_sha:
@@ -14,17 +19,20 @@ permissions:
   contents: write
   actions: read
 
-# Serialise per commit: two starts for the same merge commit (a push trigger and
-# the dispatch from ci.yml, say) cannot overlap, and the second finds the tag the
-# first published and stops. Different commits still publish one after another in
-# the same queue so two builds cannot claim the same version.
+# Never run two releases at once, or two builds could claim the same version. The
+# guard step is what makes a second start for an already-released commit a no-op,
+# so serialising only has to stop version numbers from colliding.
 concurrency:
-  group: release-${{ inputs.ref_sha || github.sha }}
+  group: release
   cancel-in-progress: false
 
 jobs:
   release:
     name: Build and publish the Windows executable
+    # Push runs are started for feature-branch pushes on this repository even
+    # though the trigger names main, so the branch is checked again here: only
+    # main's own pushes, and dispatches, publish anything.
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -33,21 +41,39 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
-      - name: Stop when this commit is already released
+      - name: Stop unless this commit is landed and unreleased
         id: guard
         shell: bash
         run: |
           set -euo pipefail
           target="$(git rev-parse HEAD)"
-          # A release publishes a v* tag on the commit it shipped, so a tag here
-          # means this commit has been released and a second run must not ship it
-          # again under the next version number.
-          if git tag --points-at "$target" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "already released: $(git tag --points-at "$target" | grep -E '^v[0-9]' | head -n 1)"
+          # A release ships a commit that main points at. Anything else -- a push
+          # to a feature branch, a run started by hand at the wrong ref -- would
+          # publish work that never landed.
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$target" FETCH_HEAD; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "$target is not on main; nothing to release"
+            exit 0
           fi
+          # A release publishes a vX.Y.Z tag on the commit it shipped, so a tag
+          # here means this commit has been released and a second start for it
+          # must not ship it again under the next version number.
+          if git tag --points-at "$target" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "already released: $(git tag --points-at "$target" | grep -E '^v[0-9]' | head -n 1)"
+            exit 0
+          fi
+          # Only the commit main points at is published as the latest release; an
+          # older one still ships, so no merge goes without a release, but it
+          # never displaces the newest build in the updater's view.
+          if [ "$target" = "$(git rev-parse FETCH_HEAD)" ]; then
+            echo "latest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "latest=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "releasing $target"
 
       - name: Work out the next version
         id: version
@@ -112,7 +138,6 @@ jobs:
           update: false
 
       # mirror.msys2.org, the default in the extracted mirrorlists, does not
-        if: steps.guard.outputs.skip != 'true'
       # resolve from GitHub's runners; repo.msys2.org serves the same packages.
       - name: Install the UCRT64 toolchain
         if: steps.guard.outputs.skip != 'true'
@@ -160,6 +185,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           PREVIOUS: ${{ steps.version.outputs.previous }}
           TARGET: ${{ inputs.ref_sha || github.sha }}
+          LATEST: ${{ steps.guard.outputs.latest }}
         run: |
           set -euo pipefail
           notes="$(mktemp)"

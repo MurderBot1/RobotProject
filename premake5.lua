@@ -121,6 +121,11 @@ local function is_generated(p)
 end
 
 local function is_device_source(p)
+	-- Game code that drives the renderer lives under src/game/device and is a
+	-- device source by rule; everything else under src/game stays headless.
+	if p:match("^src/game/device/") then
+		return true
+	end
 	if p:match("^src/gfx/") then
 		return p:match("^src/gfx/rg_gfx_math%.") == nil
 	end
@@ -129,10 +134,16 @@ local function is_device_source(p)
 		or p:match("^src/audio/rg_device%.[ch]$") ~= nil
 end
 
+-- Tools grow their own console target below, one per file: each has a main(), and
+-- a main() inside the shared library is a trap for whoever links it next.
+local tool_sources = sorted(os.matchfiles("src/tools/*.c"))
+
 local core_sources, device_sources, exe_sources = {}, {}, {}
 for _, p in ipairs(all_sources) do
 	if is_generated(p) then
 		-- listed explicitly on the device project below
+	elseif p:match("^src/tools/") then
+		-- built by the per-tool targets at the bottom of this file
 	elseif p:match("^src/win32/") then
 		exe_sources[#exe_sources + 1] = p
 	elseif is_device_source(p) then
@@ -170,6 +181,19 @@ end
 ------------------------------------------------------------------------------
 
 local test_sources = sorted(os.matchfiles("tests/test_*.c"))
+
+-- Every .c under tests/ is the runner, the generated registry, or a
+-- tests/test_<name>.c case file. Anything else would compile into the runner
+-- while none of its cases registered -- a silent coverage hole -- so it is an
+-- error, not a file that quietly does nothing.
+for _, path_under_test in ipairs(sorted(os.matchfiles("tests/**.c"))) do
+	if path_under_test ~= "tests/main.c"
+		and path_under_test:match("^tests/generated/") == nil
+		and path_under_test:match("^tests/test_[^/]*%.c$") == nil then
+		error(string.format(
+			"%s is not a test case file; a case file is tests/test_<name>.c", path_under_test))
+	end
+end
 
 -- Scan the code, not the comments and not the string literals: a case
 -- commented out stays out of the run, and a case named inside a string is text.
@@ -506,6 +530,20 @@ project "RobotGame"
 	postbuildcommands {
 		'@grep -a -q "rg-demo-scene-registry" "$@" || (echo "RobotGame.exe is stale: the linked demo object is not the current one" && false)'
 	}
+
+-- One console target per tool under src/tools: a headless way to look at a system
+-- that has no window, built only from the shared library and nothing else.
+for _, tool in ipairs(tool_sources) do
+	project(path.getbasename(tool))
+		kind "ConsoleApp"
+		files { tool }
+		includedirs(include_paths)
+		links { "rgcore", "m" }
+		warnings "Extra"
+		buildoptions { "-Wshadow" }
+		targetdir "bin/%{cfg.buildcfg}"
+		objdir "build/obj/%{prj.name}/%{cfg.buildcfg}"
+end
 
 project "rgtests"
 	kind "ConsoleApp"

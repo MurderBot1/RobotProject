@@ -34,7 +34,7 @@
 #define RG_DRONE_ROTOR_COUNT 4
 #define RG_DRONE_CAMERA_COUNT 4
 #define RG_DRONE_MAX_CONTACTS 16
-#define RG_DRONE_MAX_PARTS 192
+#define RG_DRONE_MAX_PARTS 240
 #define RG_DRONE_GRAVITY 9.80665f
 
 /* Module presence, as a mask so the four required states are the four values. */

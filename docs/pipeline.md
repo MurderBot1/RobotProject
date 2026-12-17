@@ -1,24 +1,27 @@
 # How a change lands
 
-Every change to RobotGame reaches `main` through one path: a pull request and the
-CI gate, merged as a merge commit by auto-merge. Nothing is merged by hand, and
-a pull request that has not passed `Build and test (MinGW GCC)` cannot land at
-all.
+Every change to RobotGame reaches `main` through one path: a pull request, the CI
+gate, and a merge commit. Nothing is merged by hand, and nothing lands without
+passing `Build and test (MinGW GCC)`.
 
 ## The path
 
 1. **Branch from `main` and open a pull request ready for review.** Drafts never
-   enter the queue, and a draft that is marked ready starts a fresh run.
+   merge, and a draft that is marked ready starts a fresh run.
 2. **CI builds and tests it.** `.github/workflows/ci.yml` builds Debug and
    Release with MinGW GCC, runs `bin/Debug/rgtests.exe` and
    `bin/Release/rgtests.exe`, and requires `tests: N checks, 0 failures` from the
-   release run. That job is named `Build and test (MinGW GCC)`.
-3. **Green enables auto-merge.** An `enqueue` job runs
-   `gh pr merge <n> --auto --merge`, which on this repository merges the pull
-   request as a **merge commit** as soon as its required checks pass. It merges
-   nothing itself, so there is one path into `main` and one merge method.
-4. **One merge method.** `main` takes merge commits only; squash and rebase
-   merging are disabled at the repository level.
+   release run. That job is named `Build and test (MinGW GCC)` and it is the
+   required status check on `main`.
+3. **Green enables auto-merge.** The `enqueue` job re-reads the pull request to
+   confirm it is still open, not a draft, and based on `main` — the event payload
+   is frozen when the run starts, so a run that began against `main` can finish
+   after the pull request was retargeted at another branch. Only then does it
+   call `gh pr merge <n> --auto --merge`. It merges nothing itself.
+4. **GitHub merges it as a merge commit** once the required check is green.
+5. **The same run starts the release.** A merge made by the auto-merge service
+   fires no `push` workflow, so the job that watched the merge waits for it and
+   dispatches `release.yml`. See [the release chain](#the-release-chain).
 
 ## Merge commits, not squashes
 
@@ -32,71 +35,77 @@ everything it already landed, and it has to be `rebase --onto`'d by hand, patch
 by patch, through exactly the conflicts the squash created. A merge commit keeps
 every branch's base reachable, so a plain `git pull` is the whole procedure.
 
-## The merge queue, and why it is not on
+## What the gate guarantees, and what it does not
+
+`main` is protected by a ruleset (`main landing pipeline`) that requires
+`Build and test (MinGW GCC)` and forbids deleting or force-pushing the branch. So:
+
+- **guaranteed:** nothing red lands, and it never lands as a squash;
+- **guaranteed:** a pull request that conflicts with `main` cannot merge;
+- **not guaranteed:** a pull request is tested against `main` as it was when its
+  run started. If `main` moves in those minutes and the two changes are
+  incompatible in a way git does not see, the second one can still merge. A
+  merge queue is what closes that, and it cannot be enabled here (next section).
+
+## Why there is no merge queue
 
 A merge queue is the right shape for this: it re-tests each queued entry merged
-into current `main` and merges entries one at a time, so two green pull requests
-cannot race. **It is not enabled here because GitHub will not enable it on a
-repository owned by a personal account** — `POST /repos/.../rulesets` with a
-`merge_queue` rule answers `422 Invalid rule 'merge_queue'` (verified
-2026-12-17); the feature needs an organization on a plan that includes it.
+into current `main` and merges entries one at a time. **It is not enabled because
+GitHub will not enable it on a repository owned by a personal account** —
+`POST /repos/.../rulesets` with a `merge_queue` rule answers
+`422 Invalid rule 'merge_queue'` (verified 2026-12-17). The feature needs an
+organization on a plan that includes merge queues.
 
-What is in place instead, and what it does and does not give you:
-
-- the required check `Build and test (MinGW GCC)` plus auto-merge means nothing
-  lands untested, and it lands within seconds of going green, not an hour later;
-- merge commits mean a pull request that goes stale only needs `git merge
-  origin/main` and a push — never a `rebase --onto`, never a patch replay;
-- `.github/workflows/ci.yml` already triggers on `merge_group`, so turning the
-  queue on later is a repository setting, not a workflow change.
-
-What it does not give you: a pull request is still tested against `main` as it
-was when the run started. If `main` moves in those two minutes and the two
-changes are incompatible, the second one still merges. Moving the repository
-into an organization is what closes that gap.
+`ci.yml` already handles the `merge_group` event, so moving the repository into
+an organization and enabling the queue is a repository setting, not a workflow
+change.
 
 ## The release chain
 
-One release per merge to `main`, never two and never zero, and it is started in
-exactly one place:
+Every merge to `main` publishes a build. Exactly one release run is started per
+merged pull request:
 
-- a merge performed by the auto-merge service fires **no** `push` workflow
-  (measured here on 2026-12-17: merges `b9523ec` and `bbb6220` started no run at
-  all), so `ci.yml` starts the release itself when the pull request closes as
-  merged, for the merge commit it produced;
-- `release.yml` is therefore driven by `workflow_dispatch`, with the `push`
-  trigger kept as a harmless second entry point: its first step stops when the
-  commit already carries a `vX.Y.Z` tag, and its concurrency group is per commit,
-  so two starts for one merge can never publish twice;
-- the release build recomputes the next version from `releases/latest` and
-  refuses to publish a tag that is not newer.
+- a merge made by the auto-merge service fires **no** `push` workflow, and a
+  closed pull request starts **no** run either (both measured here on
+  2026-12-17), so the `enqueue` job waits for its merge and then dispatches
+  `release.yml` for `main`'s head;
+- `release.yml` also runs on `push` to `main` (a merge done by a person with
+  their own token does fire `push`) and on a quarter-hourly schedule that
+  publishes `main`'s head if it carries no tag yet — so a cancelled run or a
+  landing nobody watched still ships within fifteen minutes;
+- a run does nothing when the checkout is not on `main` or already carries its
+  `vX.Y.Z` tag, and its concurrency group (`release`) is never cancelled, so one
+  merge can never publish two releases;
+- only the commit `main` points at is marked `--latest`; an older commit still
+  ships, so no merge goes without a build, but it cannot displace the newest one
+  in the updater's view.
 
 ## Working in a branch
 
 - **Do not edit `premake5.lua`, `tests/main.c` or `tests/tests.h` to add a source
-  file or a test case.** Sources are globbed and cases register themselves —
-  see [BUILDING.md](BUILDING.md).
+  file or a test case.** Sources are globbed and cases register themselves — see
+  [BUILDING.md](BUILDING.md). Run `premake5 gmake2` after adding a file; `make`
+  alone does not rescan the tree.
 - **Pull, do not rebase.** `git pull` on `main` is enough because merges keep
   your base reachable. Rebase only if you want to, and then only your own branch.
-- **Re-push to re-enter the queue.** If a pull request is ejected (a change in
-  `main` touches the same lines), update the branch onto `main` and push; the
-  gate runs again and it queues again.
-- **A red required check means the gate has not passed.** Auto-merge is only
-  enabled for a green pull request run, and the queue re-checks the combined
-  tree anyway.
+- **A stacked pull request is never merged for you.** One whose base is not
+  `main` is skipped by the enqueue job on purpose; retarget it to `main` once the
+  pull request it was stacked on has landed.
+- **Keep a branch small and short-lived.** A pull request that lands within
+  minutes needs no update at all; one that sits for an hour collects a
+  `git merge origin/main` before it can land, because a merge commit is the only
+  way a conflict is resolved here.
+- **Re-push to retry.** If a pull request is `DIRTY` (a conflict with `main`),
+  `git merge origin/main`, resolve it once, push; the gate runs again.
 
 ## Troubleshooting
 
-- **`Expected — Build and test (MinGW GCC)` and nothing happens.** The pull
-  request is not in the queue yet: auto-merge is only enabled after the
-  pull-request run is green. Push to the branch, or re-run the failed job.
-- **A required check is red on the queue entry but green on the pull request.**
-  That is the queue doing its job: the pull request was tested against an older
-  `main`, and the combined tree does not pass. Fix the branch against current
-  `main` and push.
-- **Ejected from the queue.** A change in `main` touched the same lines. Update
-  the branch onto `main`, resolve it once, push, and it queues again.
-- **Nothing merged and no run started.** The queue never validates a commit whose
-  workflow does not handle `merge_group`; every branch that lands must carry the
-  current `.github/workflows/ci.yml`, so rebase onto `main` after pulling.
-
+- **A green pull request that never merges.** `gh pr view <n> --json
+  mergeStateStatus`: `DIRTY` means it conflicts with `main`. `BLOCKED` means the
+  required check has not passed on the current head. `BEHIND` is harmless: this
+  repository does not require branches to be up to date.
+- **`Expected — Build and test (MinGW GCC)` and nothing happens.** No run has
+  started for that head. Push to the branch, or re-run the failed job.
+- **The release for a merge failed.** Re-run that run; the tag guard means a
+  retry publishes once, and the quarter-hourly reconcile will publish `main`'s
+  head if it is still untagged.

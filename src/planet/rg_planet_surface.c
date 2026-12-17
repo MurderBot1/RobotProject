@@ -267,20 +267,35 @@ static float base_relief(const rg_planet_def *def, const layer_descs *layers, fl
 		*out_strata_phase = band - floorf(band);
 	}
 
-	/* Terracing: benches on shallow ground, banded cliff faces on steep ground.
-	   A noise offset on the band index keeps the strata from being level planes
-	   across the whole planet, which is the tell of a procedural world. */
+	/* Terracing: benches of bedded rock, and only where the rock is bedded.
+	   A planet terraced end to end is a contour map: every slope turns into
+	   corduroy, which is what a broad sediment mask is for. Inside a bedded
+	   province the profile holds flat for most of a band and then climbs a short
+	   riser, which is the shape a sedimentary cliff actually has; outside it the
+	   ground is soil over rock and stays smooth. */
 	terraced = base;
 	if (def->terrace_step > 0.01f && def->terrace_strength > 0.0f) {
+		float bedded = rg_smoothstep_f(-0.18f, 0.34f,
+					       rg_fbm2(layers->tectonic, x * 14.0f + 4211.0f,
+						       z * 14.0f - 1777.0f));
+		/* Benches read as ledges, not as dunes: the relief a bench can add is
+		   capped well below the full step, because a full-step terrace on every
+		   slope is corduroy and corduroy is the tell of a procedural planet. */
+		float strength = def->terrace_strength * bedded * bedded * 0.55f;
 		float band = base / def->terrace_step;
 		float frac;
-		float step_shaped;
+		float riser;
 
-		band += rg_fbm2(layers->tectonic, x + 91.0f, z - 47.0f) * 0.45f;
-		frac = band - floorf(band);
-		step_shaped = frac * frac * (3.0f - 2.0f * frac);
-		terraced = (floorf(band) + step_shaped) * def->terrace_step;
-		terraced = rg_lerp_f(base, terraced, def->terrace_strength);
+		if (strength > 0.002f) {
+			/* A noise offset on the band index keeps a bench from running level
+			   across the whole planet, which is the other tell of a generated
+			   world. */
+			band += rg_fbm2(layers->tectonic, x + 91.0f, z - 47.0f) * 1.6f;
+			frac = band - floorf(band);
+			riser = rg_smoothstep_f(0.62f, 0.94f, frac);
+			terraced = (floorf(band) + riser) * def->terrace_step;
+			terraced = rg_lerp_f(base, terraced, strength);
+		}
 	}
 
 	/* Fine detail: four octaves that survive to a 0.5 m grid, masked so some

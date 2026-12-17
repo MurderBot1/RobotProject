@@ -210,21 +210,28 @@ fixed-step contract.
 
 ## Audio
 
-Three voices driven from telemetry, all synthetic through `rg_synth_patch_*`:
+`src/rover/rg_rover_audio.{h,c}` is the sound design: it watches the model once per
+fixed tick and reports four continuous voices and two events to a sink. The game's
+sink builds an `rg_synth_patch` per voice and plays the events; the tests' sink
+records them, so the whole sound is provable without a device. Nothing is sampled.
 
-- **Motor**: a saw plus a second saw detuned by 7 cents at the average wheel speed,
-  through a one-pole low-pass whose cutoff follows load. Six motors are one voice; six
-  slightly detuned voices would beat against each other and cost six slots.
-- **Gravel**: filtered white noise gated by total wheel slip speed, band-passed between
-  400 Hz and 3 kHz, panned to the wheel doing the most slipping. Its level is the
-  honest output of the friction model, not a speed lookup.
-- **Suspension**: a short noise burst on a bump-stop hit, scaled by impact speed, on
-  the SFX bus with a 40 ms attack so it reads as a thump.
+- **Motor**, 46 Hz base: one voice, not six. Its pitch follows the mean spin of the
+  *loaded* wheels — an unloaded wheel spins up freely and would drag the pitch with
+  it, which is the wrong story. Gain is idle plus throttle plus a load term, so the
+  rover is audibly running while parked and audibly working when it climbs.
+- **Gravel**, 210 Hz base: level is total slip times the ground's coarseness times a
+  speed gate, so a rover at walking pace on dust is nearly silent and the same speed
+  on scree is the loudest thing in the frame. Coarseness comes from the tyre model's
+  own grip, so the sound cannot drift away from the physics.
+- **Brake**, 900 Hz base: only while it is actually slowing the rover.
+- **Servo**, 320 Hz base: only while the steering rack is travelling.
+- **Thump / impact**: events on the rising edge of a bump-stop hit, scaled by
+  compression rate, with hysteresis — one thump per landing rather than a clatter for
+  as long as the suspension is loaded.
 
-The rover's world position feeds `rg_mixer_play` so distance and doppler come from the
-mixer, and switching into it moves the ears with it. The model already exposes what
-those voices need: `speed`, `slip_speed`, `bump_impact`, per-wheel `spin`,
-`normal_load`, `surface` and `friction_usage`.
+The rover's world position rides on every voice so the mixer supplies distance and
+doppler, and the view's listener (from the rover's own camera, cell §11.4) is what
+makes that mean anything.
 
 ## What is deliberately not here
 
@@ -242,7 +249,43 @@ those voices need: `speed`, `slip_speed`, `bump_impact`, per-wheel `spin`,
 - No wet or icy surfaces. If the planet thread adds weather, the surface table gains
   rows; the model does not change.
 
+## Body
+
+`src/rover/rg_rover_body.{h,c}` — the drawn rover as a table of primitives on seven
+nodes (chassis plus six hubs) and the code that composes a node into one mesh. The
+offsets are the model's own: hubs at 0.28 m, tyres of 0.52 m radius, tracks at
++-1.05 m, axles at -1.80, 0 and 1.80 m, belly plate at -0.45 m. So the thing on
+screen sits on the wheels that carry it, and a wheel node can be turned about X
+without the rest of the rover moving.
+
+The silhouette is a two-layer hull — a 1.90 x 0.55 x 2.60 m main body over a belly
+plate and under a deck — with side pods that double as fenders, a nose wedge with two
+lamp housings, a rear rack with a canister and an exhaust, and a mast carrying a
+sensor head, a glass lens and a beacon. Seven materials: hull, panel, tyre, actuator,
+emissive, glass, trim. Forty-odd parts, which is enough for the shape to read at 1440p
+without the wheels turning into thirty-two-sided cylinders.
+
+Meshes are generated, never authored: each part becomes an `rg_primitive_desc`, the
+nodes' vertices are transformed and merged into one buffer with tangents and a bounds
+box, and the result is handed to the asset layer like any other procedural mesh. The
+composition runs on an arena with a scratch arena it wipes per part, so it allocates
+nothing that has to be freed.
+
+The sound has its own five cases in `tests/test_rover_audio.c`, through a recording
+sink: silence at rest with the motors idling, pitch and gain rising with the wheels,
+tyre noise louder and brighter on rock than on dust at the same speed, one thump per
+landing and none afterwards, and a bit-identical voice and event stream over 240 ticks
+of driving.
+
 ## Proof
+
+The binding has its own four cases in `tests/test_rover_phys.c`, run against a real
+`rg_phys_world` over the generated terrain rather than the analytic fixture: the wheel
+probes find the height field the physics layer knows about, a downward ray from above
+stops on the chassis while the rover's own ray passes through it to the ground, the
+synced body's position matches the model's pose, and a 600-tick full-throttle run
+travels 105 m with clearance staying in 0.66..1.00 m and ten airborne ticks, which is
+the same "does not sink, does not fly" bar the analytic driving case uses.
 
 Headless, in `tests/test_rover.c` and `tests/test_rover_control.c`, against analytic
 heightfields (flat, inclined and rippled) — no device, no window, no GPU. Twenty-two
@@ -315,15 +358,29 @@ a model with a tested interface; the adapter, the geometry, the view, the audio 
 
 ## Module
 
-`src/rover/rg_rover.{h,c}` — built into `rgcore`, because it is headless. It consumes
-`rg_math` and nothing else yet: the world arrives through one raycast callback, so the
-model compiles and is tested with no physics layer, no device and no window. The test
-fixture is `tests/rover_fixture.h`, shared by the two test files.
+`src/rover/rg_rover.{h,c}` — the model, built into `rgcore` because it is headless. It
+consumes `rg_math` and nothing else: the world arrives through one raycast callback, so
+the model compiles and is tested with no physics layer, no device and no window. The
+test fixture is `tests/rover_fixture.h`, shared by the rover test files.
+
+`src/rover/rg_rover_phys.{h,c}` — the adapter that supplies that callback from the
+game's single `rg_phys_world`, and the chassis body other bodies collide with. Every
+wheel probe, belly probe and occlusion ray becomes one `rg_phys_raycast` against the
+same world the drones and the robot live in, so nothing has to know the rover exists
+twice. The chassis is registered as a kinematic box over the wheels' footprint: it
+carries the rover's pose and world velocity, so a drone that hits a rover hits the
+thing it can see, and an impulse from a character shoves the body without a second
+solver competing for the rover's mass. The rover's own rays skip that layer — a wheel
+must find the ground under the body it is bolted to, not the body itself — which is the
+one line of configuration the adapter exposes, along with the surface classifier the
+tyre model reads.
 
 ## Order of work
 
 1. This document, the model and its tests — landed headless, no renderer needed.
-2. The `rg_phys_*` world adapter, chassis, wheel and mast geometry through `rg_assets_*`
-   once the physics and asset layers are in the tree.
-3. `RG_VIEW_ROVER`, controls and audio.
-4. 1440p captures and the driving pass.
+2. `RG_VIEW_ROVER`, the driver and chase rigs, and the audio listener — landed with the
+   model's first PR.
+3. The `rg_phys_*` world adapter and the registered chassis body, then the chassis,
+   wheel and mast geometry through `rg_assets_*` — both landed once physics and the
+   asset layer were in the tree.
+4. Motor and gravel audio, controls, and the 1440p captures of a real driving pass.

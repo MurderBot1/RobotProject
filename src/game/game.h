@@ -136,5 +136,8 @@ rg_assets *rg_demo_assets(void);
 rg_scene *rg_demo_world(void);
 /* For materials: a scene creates them through this device handle. */
 rg_gfx *rg_demo_gfx(void);
+/* The demo's component types, so a scene can spawn into the same world. */
+rg_component_type rg_demo_transform_type(void);
+rg_component_type rg_demo_renderable_type(void);
 
 #endif

@@ -250,6 +250,7 @@ RG_TEST(test_terrain_height)
 		left_desc.octaves = params.octaves;
 		left_desc.ridged_mix = params.ridged_mix;
 		left_desc.warp = params.warp;
+		left_desc.base_height = params.base_height;
 		right_desc = left_desc;
 		right_desc.origin_x = 32.0f;
 
@@ -285,6 +286,132 @@ RG_TEST(test_terrain_height)
 		rg_arena_release(&left_arena);
 		rg_arena_release(&right_arena);
 	}
+}
+
+/* The chunk description is the whole description of the surface. Every field of
+   rg_terrain_params has to arrive on the desc, or the mesh is built from one
+   surface while the scene stands its props and cameras on another -- the way a
+   base height used to be dropped on the floor. */
+RG_TEST(test_terrain_chunk_desc_complete)
+{
+	rg_terrain_params params = terrain_params_default(31u);
+	rg_terrain_params expected_params = params;
+	rg_arena arena;
+	rg_terrain_chunk_desc desc;
+	rg_mesh_data mesh;
+	uint32_t index;
+
+	/* The asset layer hands the generator a zeroed params block and lets the desc
+	   fill it in, so the desc is the only place a base height can come from. */
+	params.base_height = 0.0f;
+	params.amplitude = 4.0f;
+	expected_params = params;
+	expected_params.base_height = 12.0f;
+
+	memset(&desc, 0, sizeof desc);
+	desc.size = 32.0f;
+	desc.resolution = 8;
+	desc.seed = params.seed;
+	desc.amplitude = params.amplitude;
+	desc.frequency = params.frequency;
+	desc.octaves = params.octaves;
+	desc.ridged_mix = params.ridged_mix;
+	desc.warp = params.warp;
+	desc.base_height = 12.0f;
+
+	RG_CHECK(rg_arena_create(&arena, RG_MIB * 4u, "test_chunk_desc"));
+	RG_CHECK(rg_mesh_generate_terrain_chunk(&desc, &params, &mesh, &arena));
+
+	/* Every vertex sits on the analytic field the desc describes, base height
+	   included: if the base height were dropped the whole chunk would be 12 m
+	   low. */
+	for (index = 0; index < mesh.vertex_count; index += 3u) {
+		rg_vec3 local = mesh.vertices[index].position;
+		float world_x = desc.origin_x + local.x;
+		float world_z = desc.origin_z + local.z;
+
+		RG_CHECK(fabsf(local.y - rg_terrain_height(&expected_params, world_x, world_z)) <
+			 1e-4f);
+		RG_CHECK(local.y > expected_params.base_height - expected_params.amplitude * 1.5f);
+	}
+
+	rg_arena_release(&arena);
+}
+
+/* A prop is stood on the height the mesh has, so the sampler that reports that
+   height has to agree with the triangles the mesh actually contains -- at the
+   vertices, across each cell, and on the cell edges where the split runs. */
+RG_TEST(test_terrain_mesh_height)
+{
+	rg_terrain_params params = terrain_params_default(77u);
+	rg_arena arena;
+	rg_terrain_chunk_desc desc;
+	rg_mesh_data mesh;
+	uint32_t side;
+	uint32_t row;
+	uint32_t column;
+	float worst = 0.0f;
+
+	memset(&desc, 0, sizeof desc);
+	desc.size = 48.0f;
+	desc.resolution = 12;
+	desc.seed = params.seed;
+	desc.amplitude = params.amplitude;
+	desc.frequency = params.frequency;
+	desc.octaves = params.octaves;
+	desc.ridged_mix = params.ridged_mix;
+	desc.warp = params.warp;
+	desc.base_height = params.base_height;
+	desc.origin_x = 64.0f;
+	desc.origin_z = -32.0f;
+
+	RG_CHECK(rg_arena_create(&arena, RG_MIB * 4u, "test_mesh_height"));
+	RG_CHECK(rg_mesh_generate_terrain_chunk(&desc, &params, &mesh, &arena));
+
+	side = desc.resolution + 1u;
+	for (row = 0; row < desc.resolution; row++) {
+		for (column = 0; column < desc.resolution; column++) {
+			/* a = (col,row), b = a+1, c = a+side+1, d = a+side; the quad is cut
+			   on a-c, so both halves of the cell and the diagonal are sampled. */
+			const float u[5] = { 0.0f, 0.25f, 0.5f, 0.75f, 1.0f };
+			uint32_t s;
+
+			for (s = 0; s < 5u; s++) {
+				float fx = u[s];
+				float fz = u[(s + 2u) % 5u];
+				float h00 = mesh.vertices[row * side + column].position.y;
+				float h10 = mesh.vertices[row * side + column + 1u].position.y;
+				float h01 = mesh.vertices[(row + 1u) * side + column].position.y;
+				float h11 = mesh.vertices[(row + 1u) * side + column + 1u].position.y;
+				float expected;
+				float step = desc.size / (float)desc.resolution;
+				float world_x = desc.origin_x - desc.size * 0.5f +
+						((float)column + fx) * step;
+				float world_z = desc.origin_z - desc.size * 0.5f +
+						((float)row + fz) * step;
+				float actual;
+
+				if (fx + fz <= 1.0f) {
+					expected = h00 + (h10 - h00) * fx + (h01 - h00) * fz;
+				} else {
+					expected = h11 + (h01 - h11) * (1.0f - fx) +
+						   (h10 - h11) * (1.0f - fz);
+				}
+				actual = rg_terrain_mesh_height(&desc, &params, world_x, world_z);
+				if (fabsf(actual - expected) > worst) {
+					worst = fabsf(actual - expected);
+				}
+			}
+			RG_CHECK(worst < 1e-4f);
+		}
+	}
+	RG_CHECK(worst < 1e-4f);
+
+	/* Outside the grid the sampler still answers, clamped to the edge cell,
+	   instead of reading outside the mesh. */
+	RG_CHECK(isfinite(rg_terrain_mesh_height(&desc, &params, 1e6f, -1e6f)));
+
+	rg_arena_release(&arena);
 }
 
 RG_TEST(test_mesh_primitive)
