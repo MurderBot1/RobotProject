@@ -150,31 +150,40 @@ release as newer, which is what you want while testing the updater.
    builds Debug and Release, checks that the version string is really in the
    executable, then runs the test runner in both configurations and requires the
    `0 failures` summary.
-2. **queue** — runs only when `build-test` succeeded on a non-draft pull request
+2. **enqueue** — runs only when `build-test` succeeded on a non-draft pull request
    **whose base is `main`**, and enables auto-merge
-   (`gh pr merge <n> --auto --merge`). It merges nothing itself: on this
-   repository auto-merge means "enter the merge queue when the required checks
-   pass". A stacked pull request (base = another branch) is skipped on purpose;
-   its owner retargets it to `main` once the parent lands.
+   (`gh pr merge <n> --auto --merge`), which merges the pull request with a merge
+   commit once the required checks pass. It merges nothing itself. A stacked pull
+   request (base = another branch) is skipped on purpose; its owner retargets it
+   to `main` once the parent lands.
+3. **release** — runs when a pull request closes as merged into `main` and
+   dispatches `release.yml` for the merge commit. A merge made by the auto-merge
+   service starts no `push` workflow, which is why the release is started here.
 
 Both jobs use `GITHUB_TOKEN` with `contents: write`, `pull-requests: write` and
 `actions: write`. No personal access tokens and no repository secrets are
 involved.
 
-### Branch protection and the merge queue
+### Branch protection
 
 `main` is protected by a ruleset (`main landing pipeline`) that requires the
-`Build and test (MinGW GCC)` check and a merge queue, and forbids deleting or
-force-pushing the branch. Consequences worth knowing:
+`Build and test (MinGW GCC)` check and forbids deleting or force-pushing the
+branch. Consequences worth knowing:
 
 - `main` takes **merge commits only**. Squash and rebase merging are disabled at
   the repository level, because a squash rewrites `main`'s tree and orphans every
   branch based on the squashed commit — the branch has to be `rebase --onto`'d by
   hand. A merge commit keeps every base reachable, so `git pull` is enough.
-- The queue validates a pull request against current `main`, and merges entries
-  one at a time, so two green pull requests cannot race each other into `main`.
-- `strict_required_status_checks_policy` is off: the queue is what guarantees
-  freshness, so a pull request does not need to be manually updated first.
+- A pull request with a red or missing `Build and test (MinGW GCC)` cannot land.
+- `strict_required_status_checks_policy` is off, so a pull request does not have
+  to be updated before it merges.
+
+**The merge queue is not enabled, and cannot be on this repository.** GitHub
+rejects a `merge_queue` ruleset rule for a repository owned by a personal
+account (`422 Invalid rule 'merge_queue'`, verified 2026-12-17); it needs an
+organization on a plan that includes merge queues. `ci.yml` already handles the
+`merge_group` event, so enabling the queue after moving the repository into an
+organization is a repository setting, not a workflow change.
 
 See [pipeline.md](pipeline.md) for the day-to-day workflow.
 
