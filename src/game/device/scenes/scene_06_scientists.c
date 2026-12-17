@@ -327,9 +327,24 @@ static void scientists_reset(void)
 	generate_people();
 }
 
+static void scientists_frame_face(rg_gfx_frame *frame)
+{
+	rg_demo_scene_sky(frame, &sci_sky_lineup);
+	/* Eye level, a little over a metre in front of the middle person: at this range
+	   the face either holds up or it does not, which is the point of the shot. */
+	aim_on_row(frame, rg_v3(-0.51f, 1.58f, 1.05f), rg_v3(-0.51f, 1.50f, -0.22f), 26.0f);
+}
+
 RG_DEMO_SCENE(scientists) = {
 	.name = "scientists",
 	.frame = scientists_frame_lineup,
+	.draw = scientists_draw,
+	.reset = scientists_reset,
+};
+
+RG_DEMO_SCENE(scientists_face) = {
+	.name = "scientists-face",
+	.frame = scientists_frame_face,
 	.draw = scientists_draw,
 	.reset = scientists_reset,
 };
