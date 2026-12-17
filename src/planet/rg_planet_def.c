@@ -57,6 +57,7 @@ enum {
 	K_MIE,
 	K_SUN_HUE,
 	K_SUN_INTENSITY,
+	K_SUN_RADIUS,
 	K_EXPOSURE,
 	K_FOG,
 	K_CLOUD,
@@ -669,6 +670,10 @@ static void apply_palette(rg_planet_def *def, uint32_t seed)
 	scratch = table->sun_tint;
 	def->sun_colour = hsv_to_linear(scratch);
 	def->sun_intensity = jitter(seed, K_SUN_INTENSITY, 14.0f, 0.12f);
+	/* A sun low and close enough to read as a disc in the sky: 0.6 to 1.8 degrees of
+	   angular radius is a big alien sun, and it is what makes a shadow's edge soft
+	   rather than cut with a knife. */
+	def->sun_angular_radius = jitter(seed, K_SUN_RADIUS, 0.021f, 0.30f);
 	def->sky_rayleigh_height = 6200.0f;
 	def->sky_mie_height = 1400.0f;
 	def->sky_mie_g = 0.76f;

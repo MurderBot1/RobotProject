@@ -1,35 +1,10 @@
 #include "rg_planet_atlas.h"
+#include "rg_planet_material.h"
 
 #include <math.h>
 #include <string.h>
 
 /* Albedo ------------------------------------------------------------------ */
-
-static rg_vec3 biome_colour(const rg_planet_def *def, rg_planet_biome biome)
-{
-	const rg_planet_palette *palette = &def->palette;
-
-	switch (biome) {
-	case RG_BIOME_REGOLITH:
-		return rg_v3_lerp(palette->rock_light, palette->soil, 0.55f);
-	case RG_BIOME_DUST:
-		return rg_v3_lerp(palette->dust, palette->soil, 0.35f);
-	case RG_BIOME_SALT:
-		return palette->salt;
-	case RG_BIOME_BASALT:
-		return palette->rock_deep;
-	case RG_BIOME_MOSS:
-		return rg_v3_lerp(palette->soil, palette->flora_b, 0.45f);
-	case RG_BIOME_FUNGAL:
-		return palette->flora_a;
-	case RG_BIOME_CRYSTAL:
-		return rg_v3_lerp(palette->rock_light, palette->flora_b, 0.40f);
-	case RG_BIOME_ICE:
-		return palette->ice;
-	default:
-		return palette->soil;
-	}
-}
 
 void rg_planet_albedo(const rg_planet_def *def, const rg_planet_sample *sample, float x, float z,
 		      rg_vec3 *out)
@@ -49,7 +24,7 @@ void rg_planet_albedo(const rg_planet_def *def, const rg_planet_sample *sample, 
 		if (weight <= 0.0f) {
 			continue;
 		}
-		ground = rg_v3_add(ground, rg_v3_scale(biome_colour(def, (rg_planet_biome)i), weight));
+		ground = rg_v3_add(ground, rg_v3_scale(rg_planet_biome_colour(def, (rg_planet_biome)i), weight));
 		weight_sum += weight;
 	}
 	if (weight_sum > 1.0e-5f) {
@@ -433,37 +408,64 @@ static bool march_ground(const rg_planet_view_cache *cache, const rg_planet_def 
 	return false;
 }
 
-static bool march_shadow(const rg_planet_view_cache *cache, const rg_planet_def *def, rg_vec3 from,
-			 rg_vec3 sun, float max_distance)
+float rg_planet_penumbra(float depth, float distance, float sun_radius)
 {
+	/* The sun is a disc, not a point, so the edge of a shadow is a gradient whose
+	   width grows with how far the surface is behind the thing blocking it. At a
+	   point `depth` metres inside the shadow's core, `distance` metres from the
+	   occluder, the fraction of the sun's disc still visible is set by the
+	   angular radius: a point `tan(radius) * distance` inside the core sees the
+	   whole disc, one that far outside sees none. */
+	float softness;
+	float fraction;
+
+	if (!(distance > 0.0f)) {
+		return depth > 0.0f ? 1.0f : 0.0f;
+	}
+	softness = tanf(rg_max_f(sun_radius, 1.0e-4f)) * distance;
+	fraction = 0.5f + depth / (2.0f * softness);
+
+	return rg_clamp01(fraction);
+}
+
+float rg_planet_atlas_sun_occlusion(const rg_planet_view_cache *cache, const rg_planet_def *def,
+				    rg_vec3 from, rg_vec3 sun, float max_distance,
+				    float sun_radius)
+{
+	float occlusion = 0.0f;
 	float t = 0.6f;
 	uint32_t guard = 0;
 
-	while (t < max_distance && guard < 48u) {
+	while (t < max_distance && guard < 64u) {
 		rg_vec3 p = rg_v3_add(from, rg_v3_scale(sun, t));
 		float cell = rg_max_f(1.0f, t * 0.08f);
 		float low;
 		float high;
+		float depth;
 
 		guard++;
 		if (!height_range(cache, p.x, p.z, cell, &low, &high)) {
-			return false;
+			break;
 		}
 		if (p.y > high + 0.3f) {
 			t += cell;
 			continue;
 		}
-		if (p.y < low - 0.3f) {
-			/* Below the lowest ground in this cell: the sun is blocked. */
-			return true;
-		}
-		if (cell <= 4.0f && rg_planet_height(def, p.x, p.z) > p.y) {
-			return true;
+
+		/* Inside this cell's height range: how deep is the ray below the ground?
+		   That depth, against the penumbra the sun's disc subtends at this
+		   distance, is the shadow. Taking the maximum along the ray is what keeps
+		   a thin crest from casting a hard binary edge. */
+		depth = rg_planet_height(def, p.x, p.z) - p.y;
+		if (depth > 0.0f) {
+			occlusion = rg_max_f(occlusion, rg_planet_penumbra(depth, t, sun_radius));
+		} else if (low - p.y > 0.3f) {
+			occlusion = rg_max_f(occlusion, rg_planet_penumbra(low - p.y, t, sun_radius));
 		}
 		t += cell * 0.5f;
 	}
 
-	return false;
+	return rg_clamp01(occlusion);
 }
 
 /* Ground-level view -------------------------------------------------------- */
@@ -557,7 +559,8 @@ static void render_span(const view_span *span, uint32_t y_begin, uint32_t y_end)
 				rg_planet_albedo(def, &sample, p.x, p.z, &albedo);
 
 				diffuse = rg_max_f(rg_v3_dot(sample.normal, sky->sun_direction), 0.0f);
-				shadow = march_shadow(cache, def, p, sky->sun_direction, 260.0f) ? 0.0f : 1.0f;
+				shadow = 1.0f - rg_planet_atlas_sun_occlusion(cache, def, p, sky->sun_direction,
+									      260.0f, def->sun_angular_radius);
 				up_facing = 0.5f + 0.5f * sample.normal.y;
 				sky_light = 0.35f + 0.65f * up_facing;
 
