@@ -31,9 +31,8 @@ RG_TEST(test_alien_limbs_reach_from_their_anchor)
 				 * the body with a hard-cut end. */
 				if (rg_v3_distance(anchor, shoulder) >
 				    skeleton.body_radius * 1.30f + 0.02f) {
-					printf("anchor far: species %u var %u limb %u d %.2f r %.2f "
-					       "off %.2f
-",
+					printf("anchor far: species %u var %u limb %u "
+					       "d %.2f r %.2f off %.2f\n",
 					       species, variant, limb_index,
 					       (double)rg_v3_distance(anchor, shoulder),
 					       (double)skeleton.body_radius,
