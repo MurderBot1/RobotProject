@@ -134,6 +134,10 @@ typedef struct {
 } rg_terrain_params;
 
 float rg_terrain_height(const rg_terrain_params *params, float x, float z);
+
+/* The params a chunk's mesh is generated from, built from its descriptor. */
+void rg_terrain_params_from_chunk(const rg_terrain_chunk_desc *chunk,
+				  rg_terrain_params *out);
 rg_vec3 rg_terrain_normal(const rg_terrain_params *params, float x, float z);
 
 /* The params a chunk is built from: the scene's params with the chunk's own
