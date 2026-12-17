@@ -25,6 +25,7 @@
 #include "rg_rig_anim.h"
 #include "rg_robot_body.h"
 #include "rg_robot_mesh.h"
+#include "rg_mat.h"
 
 /* The head reads 1.86 m in the body table and the stowed cannon tip 2.33 m. Both
  * are asserted in the headless suite; the cameras below are framed against them so
@@ -67,6 +68,116 @@ static bool same_desc(const rg_primitive_desc *a, const rg_primitive_desc *b)
 {
 	return a->kind == b->kind && a->segments == b->segments && a->rings == b->rings &&
 	       a->radius == b->radius && a->height == b->height;
+}
+
+/* The robot's surfaces come from the shared procedural library, projected
+ * triplanar. Nothing in the body table is unwrapped: every part is a generated
+ * primitive, so the triplanar path is what lets a 1024-texel painted-metal set
+ * land on a box, a capsule and a torus without a UV layout in sight.
+ *
+ * The maps carry the family's roughness and metalness in the ORM pack, so the
+ * material multiplies by 1.0 instead of restating them; only the tint stays the
+ * robot's own colour. Glass and the emitters keep their flat materials: one is a
+ * transparent surface with no family behind it, the other is a level, not a
+ * surface. */
+#define ROBOT_MAT_TEX_SIZE 1024u
+
+typedef struct {
+	rg_mat_family family;
+	float tile_metres;
+	uint32_t seed;
+} robot_material_surface;
+
+static const robot_material_surface robot_material_surfaces[RG_ROBOT_MAT_COUNT] = {
+	{ RG_MAT_PAINTED_METAL, 1.35f, 0x51c0u },  /* hull */
+	{ RG_MAT_MACHINED_METAL, 0.22f, 0x51c1u }, /* actuator */
+	{ RG_MAT_GUNMETAL, 0.24f, 0x51c2u },	   /* weapon */
+	{ RG_MAT_FAMILY_COUNT, 0.0f, 0u },	   /* emitter: a level, not a surface */
+	{ RG_MAT_ANODISED, 0.20f, 0x51c3u },	   /* trim */
+	{ RG_MAT_FAMILY_COUNT, 0.0f, 0u },	   /* glass: transparent, no family */
+};
+
+static rg_texture robot_material_map(rg_gfx *gfx, const uint8_t *pixels, uint32_t size, bool srgb,
+				     const char *name)
+{
+	rg_texture_desc desc;
+
+	memset(&desc, 0, sizeof desc);
+	desc.width = size;
+	desc.height = size;
+	desc.format = srgb ? RG_TEXTURE_RGBA8_SRGB : RG_TEXTURE_RGBA8;
+	desc.generate_mips = true;
+	desc.repeat = true;
+	desc.debug_name = name;
+	return rg_gfx_texture_create(gfx, &desc, pixels, 1u);
+}
+
+static void build_robot_materials(rg_gfx *gfx)
+{
+	rg_arena arena;
+	uint32_t i;
+	uint32_t tile = (uint32_t)ROBOT_MAT_TEX_SIZE;
+
+	if (rg_arena_create(&arena, rg_mat_arena_bytes(tile), "robot materials")) {
+		for (i = 0; i < (uint32_t)RG_ROBOT_MAT_COUNT; ++i) {
+			const robot_material_surface *surface = &robot_material_surfaces[i];
+			rg_material_desc desc = rg_robot_material_desc((rg_robot_material)i,
+								      rg_v3(1.0f, 0.42f, 0.12f));
+			rg_mat_desc md;
+			rg_mat_maps maps;
+
+			desc.albedo = RG_TEXTURE_NONE;
+			desc.normal = RG_TEXTURE_NONE;
+			desc.orm = RG_TEXTURE_NONE;
+			desc.detail = RG_TEXTURE_NONE;
+
+			if (surface->family == RG_MAT_FAMILY_COUNT ||
+			    !rg_mat_family_supported(surface->family)) {
+				g_scene.materials[i] = rg_gfx_material_create(gfx, &desc);
+				continue;
+			}
+
+			rg_arena_reset(&arena);
+			rg_mat_desc_default(surface->family, &md);
+			md.seed = surface->seed;
+			md.tile_metres = surface->tile_metres;
+			/* A robot hull is painted once and kept: the family's default wear is
+			 * a scrapyard, and at this plate size it reads as camouflage. */
+			if (surface->family == RG_MAT_PAINTED_METAL) {
+				md.wear = 0.30f;
+			}
+			md.tint = rg_v3(desc.albedo_tint.x, desc.albedo_tint.y, desc.albedo_tint.z);
+			if (!rg_mat_generate(&md, tile, &maps, &arena)) {
+				g_scene.materials[i] = rg_gfx_material_create(gfx, &desc);
+				continue;
+			}
+			desc.albedo = robot_material_map(gfx, maps.albedo, maps.size, true, "robot albedo");
+			desc.normal = robot_material_map(gfx, maps.normal, maps.size, false,
+							 "robot normal");
+			desc.orm = robot_material_map(gfx, maps.orm, maps.size, false, "robot orm");
+			desc.roughness = 1.0f;
+			desc.metallic = 1.0f;
+			desc.normal_strength = 1.0f;
+			desc.projection = RG_MATERIAL_PROJECTION_TRIPLANAR;
+			desc.world_uv_scale = 1.0f / surface->tile_metres;
+			desc.projection_sharpness = 8.0f;
+			desc.slope_blend = 0.8f;
+			g_scene.materials[i] = rg_gfx_material_create(gfx, &desc);
+		}
+		rg_arena_release(&arena);
+		return;
+	}
+
+	for (i = 0; i < (uint32_t)RG_ROBOT_MAT_COUNT; ++i) {
+		rg_material_desc desc =
+			rg_robot_material_desc((rg_robot_material)i, rg_v3(1.0f, 0.42f, 0.12f));
+
+		desc.albedo = RG_TEXTURE_NONE;
+		desc.normal = RG_TEXTURE_NONE;
+		desc.orm = RG_TEXTURE_NONE;
+		desc.detail = RG_TEXTURE_NONE;
+		g_scene.materials[i] = rg_gfx_material_create(gfx, &desc);
+	}
 }
 
 static void build_body(rg_gfx *gfx)
@@ -132,16 +243,7 @@ static void build_body(rg_gfx *gfx)
 						 : (rg_asset_id)g_scene.part_mesh[i] + 1u;
 	}
 
-	for (i = 0; i < (uint32_t)RG_ROBOT_MAT_COUNT; ++i) {
-		rg_material_desc desc =
-			rg_robot_material_desc((rg_robot_material)i, rg_v3(1.0f, 0.42f, 0.12f));
-
-		desc.albedo = RG_TEXTURE_NONE;
-		desc.normal = RG_TEXTURE_NONE;
-		desc.orm = RG_TEXTURE_NONE;
-		desc.detail = RG_TEXTURE_NONE;
-		g_scene.materials[i] = rg_gfx_material_create(gfx, &desc);
-	}
+	build_robot_materials(gfx);
 
 	/* One pose for all three cameras: torso turned a little off the lens, left arm
 	 * up so a hand weapon and its emitter read in silhouette. */
