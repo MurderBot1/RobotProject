@@ -170,6 +170,19 @@ points, rotor hub positions), and it keeps my geometry out of the mesh generator
 job. Rotor blades spin from the rotor throttle, so the rotors visibly respond to
 the flight model.
 
+**Triangles.** `rg_drone_mesh` expands the part list into `rg_vertex` arrays for the
+renderer: positions, normals, UVs and tangents, generated one primitive at a time
+through the asset layer's primitive generator and transformed into body space, with
+rotor-driven parts spun about their hub at the current blade phase and counter-rotating
+pairs turning the other way. The vertices of each material slot are contiguous and each
+slot's indices are relative to that slot's own first vertex, so the renderer draws the
+drone as nine meshes with nine generated materials and never branches per triangle.
+It is device-free and rebuilt from state, so the tests check it headless: every slot is
+consistent, indices stay inside their slot, normals and tangents are unit length and
+not parallel, the shell does not move when the rotors turn while the blades do, the
+triangle count grows with the modules, and the triangles occupy exactly the box the
+part list declares.
+
 ## 6. Audio
 
 Thruster audio is one voice per drone, driven by `rg_synth_patch_thruster` with
