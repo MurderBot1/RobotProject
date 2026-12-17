@@ -126,7 +126,7 @@ static uint64_t key_primitive(const rg_primitive_desc *desc)
 
 static uint64_t key_terrain(const rg_terrain_chunk_desc *desc)
 {
-	uint32_t words[11];
+	uint32_t words[12];
 
 	words[0] = float_bits(desc->origin_x);
 	words[1] = float_bits(desc->origin_z);
@@ -138,8 +138,9 @@ static uint64_t key_terrain(const rg_terrain_chunk_desc *desc)
 	words[7] = float_bits(desc->frequency);
 	words[8] = (uint32_t)desc->octaves;
 	words[9] = float_bits(desc->ridged_mix);
-	words[10] = float_bits(desc->warp);
-	return key_from_words(words, 11, RG_ASSET_KIND_TERRAIN);
+ 	words[10] = float_bits(desc->warp);
+	words[11] = float_bits(desc->base_height);
+	return key_from_words(words, 12, RG_ASSET_KIND_TERRAIN);
 }
 
 static uint64_t key_texture(const rg_texture_gen_desc *desc)
@@ -302,17 +303,13 @@ static void asset_generate_job(void *data)
 						&entry->arena);
 		break;
 	case RG_ASSET_KIND_TERRAIN: {
+		/* The chunk desc is the whole description of the surface: the generator
+		   reads every field of it, base height included. */
 		rg_terrain_params params;
-		const rg_terrain_chunk_desc *chunk = &entry->descriptor.terrain;
 
 		memset(&params, 0, sizeof(params));
-		params.seed = chunk->seed;
-		params.amplitude = chunk->amplitude;
-		params.frequency = chunk->frequency;
-		params.octaves = chunk->octaves;
-		params.ridged_mix = chunk->ridged_mix;
-		params.warp = chunk->warp;
-		ok = rg_mesh_generate_terrain_chunk(chunk, &params, &entry->mesh, &entry->arena);
+		ok = rg_mesh_generate_terrain_chunk(&entry->descriptor.terrain, &params,
+						    &entry->mesh, &entry->arena);
 		break;
 	}
 	case RG_ASSET_KIND_TEXTURE:
