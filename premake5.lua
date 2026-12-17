@@ -55,12 +55,13 @@ write_version_header()
 -- A source is DEVICE code when it needs a D3D11, DXGI, D3DCompiler, WASAPI or
 -- XInput symbol. By rule that is:
 --   * everything under src/gfx, except rg_gfx_math.* (pure math, unit tested),
---   * any file whose path names it a device file: rg_device.c, rg_audio_device.c,
---     src/audio/device/**.c.
+--   * a file named for its device: a `device` directory, a `_device.c` suffix,
+--     or the WASAPI endpoint src/audio/rg_device.c.
 -- Everything else under src/ is headless and belongs to rgcore, which is the
 -- only library rgtests links -- so a device call in headless code fails the test
 -- link instead of a CI runner failing to create a swap chain. src/win32 is the
--- Win32 shell and updater: it belongs to the executable.
+-- Win32 shell and updater, with its resource script: it belongs to the
+-- executable.
 ------------------------------------------------------------------------------
 
 local function sorted(paths)
@@ -81,7 +82,9 @@ local function is_device_source(p)
 	if p:match("^src/gfx/") then
 		return p:match("^src/gfx/rg_gfx_math%.") == nil
 	end
-	return p:match("device") ~= nil
+	return p:match("/device/") ~= nil
+		or p:match("_device%.[ch]$") ~= nil
+		or p:match("^src/audio/rg_device%.[ch]$") ~= nil
 end
 
 local core_sources, device_sources, exe_sources = {}, {}, {}
@@ -93,6 +96,14 @@ for _, p in ipairs(all_sources) do
 	else
 		core_sources[#core_sources + 1] = p
 	end
+end
+
+-- The resource script carries the executable's version block. It is not a .c
+-- file, so it is globbed on its own rather than disappearing with the file list
+-- (the executable still builds without it, and quietly loses its version info).
+local exe_resources = sorted(os.matchfiles("src/**.rc"))
+for _, p in ipairs(exe_resources) do
+	exe_sources[#exe_sources + 1] = p
 end
 
 -- Every directory under src/ is on the include path, so a file can say
@@ -116,24 +127,106 @@ end
 
 local test_sources = sorted(os.matchfiles("tests/test_*.c"))
 
--- Scan the code, not the comments: a case commented out stays out of the run.
-local function strip_comments(text)
-	text = text:gsub("/%*.-%*/", "")
-	text = text:gsub("//[^\n]*", "")
-	return text
+-- Scan the code, not the comments and not the string literals: a case
+-- commented out stays out of the run, and a case named inside a string is text.
+-- Literals are stripped first, because a "/*" inside one would otherwise open a
+-- comment that swallows real cases while the run stays green.
+local function strip_literals_and_comments(text)
+	local out, i, n, state = {}, 1, #text, nil
+	while i <= n do
+		local c, two = text:sub(i, i), text:sub(i, i + 1)
+		if state == nil then
+			if two == "/*" then
+				state, i = "block", i + 2
+			elseif two == "//" then
+				state, i = "line", i + 2
+			elseif c == '"' then
+				state, i = "string", i + 1
+			elseif c == "'" then
+				state, i = "char", i + 1
+			else
+				out[#out + 1], i = c, i + 1
+			end
+		elseif state == "block" then
+			if two == "*/" then
+				state, i = nil, i + 2
+			else
+				if c == "\n" then
+					out[#out + 1] = "\n"
+				end
+				i = i + 1
+			end
+		elseif state == "line" then
+			if c == "\n" then
+				state, i = nil, i + 1
+				out[#out + 1] = "\n"
+			else
+				i = i + 1
+			end
+		else
+			if c == "\\" then
+				i = i + 2
+			elseif (state == "string" and c == '"') or (state == "char" and c == "'") then
+				state, i = nil, i + 1
+			else
+				if c == "\n" then
+					out[#out + 1] = "\n"
+				end
+				i = i + 1
+			end
+		end
+	end
+	return table.concat(out)
+end
+
+-- A case is RG_TEST(name), or `void name(void)` / `void name()` behind a test_
+-- prefix. Anything that looks like a case but is written another way is a
+-- mistake, not a case that quietly never runs: the file is also scanned loosely
+-- for `void test_...(` definitions the strict pass did not collect, and that is
+-- an error.
+local function find_cases(text)
+	local names, seen = {}, {}
+	local function add(name)
+		if not seen[name] then
+			seen[name] = true
+			names[#names + 1] = name
+		end
+	end
+	for name in text:gmatch("RG_TEST%s*%(%s*([%a_][%w_]*)%s*%)") do
+		add(name)
+	end
+	for name in text:gmatch("\n[ \t]*void%s+([%a_][%w_]*)%s*%(%s*void%s*%)") do
+		if name:match("^test_") then
+			add(name)
+		end
+	end
+	for name in text:gmatch("\n[ \t]*void%s+([%a_][%w_]*)%s*%(%s*%)") do
+		if name:match("^test_") then
+			add(name)
+		end
+	end
+	return names, seen
 end
 
 local cases, case_owner = {}, {}
 local file_cases = {}
 for _, file in ipairs(test_sources) do
-	local text = strip_comments(io.readfile(file) or "")
-	local names = {}
-	for name in text:gmatch("RG_TEST%s*%(%s*([%a_][%w_]*)%s*%)") do
-		names[#names + 1] = name
+	local text = strip_literals_and_comments(io.readfile(file) or "")
+	local names, found = find_cases(text)
+
+	local loose = {}
+	for name in text:gmatch("\n[ \t]*static%s+void%s+(test_[%w_]*)%s*%(") do
+		loose[name] = true
 	end
-	for name in text:gmatch("\nvoid%s+([%a_][%w_]*)%s*%(%s*void%s*%)") do
-		if name:match("^test_") then
-			names[#names + 1] = name
+	for name in text:gmatch("\n[ \t]*void%s+(test_[%w_]*)%s*%(") do
+		loose[name] = true
+	end
+	for name in pairs(loose) do
+		if not found[name] then
+			error(string.format(
+				"%s defines %s in a form the registry cannot register; a case is "
+					.. "RG_TEST(name) or a non-static void name(void) / void name()",
+				file, name))
 		end
 	end
 	-- A test file that contributes no case is a coverage hole, not a tidy file:

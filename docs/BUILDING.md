@@ -62,15 +62,20 @@ module never edits it and never conflicts with another branch doing the same:
 
 | Source | Target |
 | --- | --- |
-| `src/win32/**` | the `RobotGame` executable |
+| `src/win32/**` and `src/**/*.rc` | the `RobotGame` executable |
 | `src/gfx/**` except `rg_gfx_math.*` | `rgplatform` (device library) |
-| any path whose name contains `device` | `rgplatform` (device library) |
+| `src/**/device/**`, `src/**/*_device.c`, `src/audio/rg_device.c` | `rgplatform` (device library) |
 | everything else under `src/` | `rgcore` (headless, what the tests link) |
 
 Every directory under `src/` is on the include path, so there is no include list
 to extend either. `rgplatform` exists only while the tree has device sources.
 A device call in headless code fails the `rgtests` link, which is deliberate:
 CI runners have no GPU and no interactive desktop.
+
+Device code is named for its device, not for its subject: `rg_device_state.c`
+under `src/core` is headless and builds into `rgcore`, while
+`src/audio/rg_device.c` is the WASAPI endpoint and builds into `rgplatform`. If
+a module needs a device API, give the file the suffix or the directory.
 
 Run the game with `bin/Release/RobotGame.exe`. Escape closes the window.
 
@@ -90,13 +95,18 @@ non-zero when any check fails.
 
 `tests/main.c` walks a table of cases, and `premake5.lua` writes that table to
 `tests/generated/registry.c` from the test files themselves. A case is any
-function a `tests/test_*.c` file defines as `RG_TEST(name)` or
-`void test_name(void)`. Adding a test file needs no edit to any list — there are
-no lists to edit — and `tests/generated/` is a git-ignored build artefact.
+function a `tests/test_*.c` file defines as `RG_TEST(name)` or as a non-`static`
+`void test_name(void)` / `void test_name()`. Adding a test file needs no edit to
+any list — there are no lists to edit — and `tests/generated/` is a git-ignored
+build artefact. Run `premake5 gmake2` after adding a test file; `make` alone
+does not regenerate the registry.
 
-Two guards keep that from hiding a coverage loss:
+Three guards keep that from hiding a coverage loss:
 
 - `premake5 gmake2` fails when a globbed `tests/test_*.c` contributes no case;
+- `premake5 gmake2` fails when a file defines something that looks like a case
+  (a `test_`-prefixed `void` function) but in a form the registry cannot
+  register, `static` being the common one;
 - the runner refuses to report a green suite when the per-file case counts in
   its table do not add up to the number of registered cases.
 
@@ -140,31 +150,40 @@ release as newer, which is what you want while testing the updater.
    builds Debug and Release, checks that the version string is really in the
    executable, then runs the test runner in both configurations and requires the
    `0 failures` summary.
-2. **queue** — runs only when `build-test` succeeded on a non-draft pull request
+2. **enqueue** — runs only when `build-test` succeeded on a non-draft pull request
    **whose base is `main`**, and enables auto-merge
-   (`gh pr merge <n> --auto --merge`). It merges nothing itself: on this
-   repository auto-merge means "enter the merge queue when the required checks
-   pass". A stacked pull request (base = another branch) is skipped on purpose;
-   its owner retargets it to `main` once the parent lands.
+   (`gh pr merge <n> --auto --merge`), which merges the pull request with a merge
+   commit once the required checks pass. It merges nothing itself. A stacked pull
+   request (base = another branch) is skipped on purpose; its owner retargets it
+   to `main` once the parent lands.
+3. **release** — runs when a pull request closes as merged into `main` and
+   dispatches `release.yml` for the merge commit. A merge made by the auto-merge
+   service starts no `push` workflow, which is why the release is started here.
 
 Both jobs use `GITHUB_TOKEN` with `contents: write`, `pull-requests: write` and
 `actions: write`. No personal access tokens and no repository secrets are
 involved.
 
-### Branch protection and the merge queue
+### Branch protection
 
 `main` is protected by a ruleset (`main landing pipeline`) that requires the
-`Build and test (MinGW GCC)` check and a merge queue, and forbids deleting or
-force-pushing the branch. Consequences worth knowing:
+`Build and test (MinGW GCC)` check and forbids deleting or force-pushing the
+branch. Consequences worth knowing:
 
 - `main` takes **merge commits only**. Squash and rebase merging are disabled at
   the repository level, because a squash rewrites `main`'s tree and orphans every
   branch based on the squashed commit — the branch has to be `rebase --onto`'d by
   hand. A merge commit keeps every base reachable, so `git pull` is enough.
-- The queue validates a pull request against current `main`, and merges entries
-  one at a time, so two green pull requests cannot race each other into `main`.
-- `strict_required_status_checks_policy` is off: the queue is what guarantees
-  freshness, so a pull request does not need to be manually updated first.
+- A pull request with a red or missing `Build and test (MinGW GCC)` cannot land.
+- `strict_required_status_checks_policy` is off, so a pull request does not have
+  to be updated before it merges.
+
+**The merge queue is not enabled, and cannot be on this repository.** GitHub
+rejects a `merge_queue` ruleset rule for a repository owned by a personal
+account (`422 Invalid rule 'merge_queue'`, verified 2026-12-17); it needs an
+organization on a plan that includes merge queues. `ci.yml` already handles the
+`merge_group` event, so enabling the queue after moving the repository into an
+organization is a repository setting, not a workflow change.
 
 See [pipeline.md](pipeline.md) for the day-to-day workflow.
 
