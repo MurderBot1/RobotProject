@@ -73,7 +73,7 @@ static const mat_family_def g_family[RG_MAT_FAMILY_COUNT] = {
 	[RG_MAT_ICE] = { "ice", { 0.62f, 0.74f, 0.80f }, { 0.86f, 0.92f, 0.96f }, 2.00f, 0.10f,
 			 0.14f, 0.0f, 0.004f, 0.55f, 2.5f, 2u, 16u, 180u, false },
 	[RG_MAT_HIDE] = { "hide", { 0.26f, 0.24f, 0.20f }, { 0.34f, 0.20f, 0.16f }, 1.10f, 0.20f,
-			  0.56f, 0.0f, 0.0045f, 0.45f, 3.0f, 3u, 14u, 150u, true },
+			  0.56f, 0.0f, 0.0130f, 0.45f, 3.0f, 3u, 14u, 150u, true },
 	[RG_MAT_SKIN] = { "skin", { 0.62f, 0.47f, 0.39f }, { 0.52f, 0.34f, 0.29f }, 0.42f, 0.10f,
 			  0.52f, 0.0f, 0.0007f, 0.70f, 2.0f, 2u, 20u, 260u, true },
 	[RG_MAT_CLOTH] = { "cloth", { 0.30f, 0.32f, 0.28f }, { 0.20f, 0.21f, 0.19f }, 0.40f, 0.10f,
@@ -317,14 +317,14 @@ static void mat_hide_field(const mat_ctx *c, float u, float v, mat_texel *t)
 		float dome = (1.0f - rg_clamp01(f1 * 3.0f)) * meso;
 
 		t->height = 0.5f + (macro - 0.5f) * 0.18f * c->bands.weight[RG_MAT_BAND_MACRO] +
-			    (dome - 0.4f) * 0.22f + (ripple - 0.5f) * 0.16f * c->detail +
-			    (pore - 0.5f) * 0.10f * c->detail * micro - seam * 0.22f;
+			    (dome - 0.4f) * 0.30f + (ripple - 0.5f) * 0.16f * c->detail +
+			    (pore - 0.5f) * 0.10f * c->detail * micro - seam * 0.34f;
 		t->height = rg_clamp01(t->height);
 		t->roughness = mat_byte(rg_clamp01(c->def->roughness + (ripple - 0.5f) * 0.14f +
 						   seam * 0.10f - dome * 0.05f));
 		t->metallic = 0u;
 		t->cavity = mat_byte(rg_clamp01(1.0f - seam * 0.8f - (1.0f - dome) * 0.12f));
-		t->tone = mat_byte(rg_clamp01(macro * 0.5f + cell_id * 0.32f + dome * 0.18f));
+		t->tone = mat_byte(rg_clamp01(macro * 0.45f + cell_id * 0.45f + dome * 0.18f));
 		t->wear = mat_byte(rg_clamp01((ripple * 0.6f + dome * 0.4f) * 0.9f + seam * 0.1f));
 		t->emissive = 0u;
 		t->micro = mat_byte(pore);
