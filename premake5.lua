@@ -102,7 +102,7 @@ workspace "RobotGame"
 
 project "rgcore"
 	kind "StaticLib"
-	files { "src/core/**.c", "src/core/**.h", "src/scene/rg_scene.c", "src/scene/rg_scene.h", "src/input/rg_input.c", "src/input/rg_input.h", "src/view/rg_view.c", "src/view/rg_view.h", "src/gfx/rg_gfx_math.c", "src/gfx/rg_gfx_math.h", "src/planet/**.c", "src/planet/**.h" }
+	files { "src/core/**.c", "src/core/**.h", "src/scene/rg_scene.c", "src/scene/rg_scene.h", "src/input/rg_input.c", "src/input/rg_input.h", "src/view/rg_view.c", "src/view/rg_view.h", "src/gfx/rg_gfx_math.c", "src/gfx/rg_gfx_math.h", "src/planet/**.c", "src/planet/**.h", "src/phys/rg_phys.c", "src/phys/rg_phys_character.c", "src/phys/rg_phys.h" }
 	includedirs(include_paths)
 	warnings "Extra"
 	buildoptions { "-Wshadow" }
