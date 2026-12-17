@@ -2,12 +2,19 @@
 --
 --   premake5 gmake2 && make config=release_x64
 --
--- Targets:
+-- Targets (docs/BUILDING.md is the contract):
 --   rgcore      headless logic: math, memory, jobs, png, scene, input, view,
 --               physics, procedural asset layer, renderer-side math. No device.
---   rgplatform  device code: D3D11 renderer, WASAPI audio, diagnostics.
+--   rgplatform  device code: D3D11 renderer, WASAPI endpoint. Only exists while
+--               the tree holds device sources.
 --   RobotGame   the executable: win32 shell + game/demo.
 --   rgtests     console test runner, links rgcore only, never a device.
+--
+-- Nothing here names a source file. Sources are globbed and classified by rule,
+-- and the test registry is generated from the test files, so adding a module or
+-- a test case never edits this script. That is deliberate: a build file listing
+-- individual files is a file every branch has to touch, and a line every branch
+-- has to merge.
 --
 -- The app version is baked into the binary at compile time from the
 -- ROBOTGAME_VERSION environment variable so a release build reports exactly the
@@ -42,29 +49,154 @@ end
 os.mkdir(path.join(_MAIN_SCRIPT_DIR, "build/generated"))
 write_version_header()
 
--- Every source directory is on the include path so a file can say
+------------------------------------------------------------------------------
+-- Source discovery
+--
+-- A source is DEVICE code when it needs a D3D11, DXGI, D3DCompiler, WASAPI or
+-- XInput symbol. By rule that is:
+--   * everything under src/gfx, except rg_gfx_math.* (pure math, unit tested),
+--   * any file whose path names it a device file: rg_device.c, rg_audio_device.c,
+--     src/audio/device/**.c.
+-- Everything else under src/ is headless and belongs to rgcore, which is the
+-- only library rgtests links -- so a device call in headless code fails the test
+-- link instead of a CI runner failing to create a swap chain. src/win32 is the
+-- Win32 shell and updater: it belongs to the executable.
+------------------------------------------------------------------------------
+
+local function sorted(paths)
+	local list = {}
+	for _, p in ipairs(paths) do
+		list[#list + 1] = p
+	end
+	table.sort(list)
+	return list
+end
+
+local all_sources = sorted(os.matchfiles("src/**.c"))
+if #all_sources == 0 then
+	error("no sources under src/ -- run premake5 from the repository root")
+end
+
+local function is_device_source(p)
+	if p:match("^src/gfx/") then
+		return p:match("^src/gfx/rg_gfx_math%.") == nil
+	end
+	return p:match("device") ~= nil
+end
+
+local core_sources, device_sources, exe_sources = {}, {}, {}
+for _, p in ipairs(all_sources) do
+	if p:match("^src/win32/") then
+		exe_sources[#exe_sources + 1] = p
+	elseif is_device_source(p) then
+		device_sources[#device_sources + 1] = p
+	else
+		core_sources[#core_sources + 1] = p
+	end
+end
+
+-- Every directory under src/ is on the include path, so a file can say
 -- #include "rg_math.h" or "core/math/rg_math.h" and get the same header.
-local include_paths = {
-	"src",
-	"src/core",
-	"src/core/math",
-	"src/core/mem",
-	"src/core/job",
-	"src/core/png",
-	"src/core/asset",
-	"src/gfx",
-	"src/gfx/passes",
-	"src/audio",
-	"src/scene",
-	"src/input",
-	"src/view",
-	"src/phys",
-	"src/planet",
-	"src/game",
-	"src/game/robot",
-	"src/win32",
-	"build/generated",
-}
+local include_paths = { "src", "build/generated" }
+for _, dir in ipairs(sorted(os.matchdirs("src/**"))) do
+	include_paths[#include_paths + 1] = dir
+end
+
+------------------------------------------------------------------------------
+-- Test registry
+--
+-- tests/main.c walks a table of cases instead of listing them, and that table is
+-- generated here from the test files themselves. A case is any function a
+-- tests/test_*.c file defines as RG_TEST(name) or void test_name(void); a new
+-- test file needs nothing registered by hand.
+--
+-- The generated file is a build artefact: it is git-ignored and rewritten on
+-- every premake5 run.
+------------------------------------------------------------------------------
+
+local test_sources = sorted(os.matchfiles("tests/test_*.c"))
+
+-- Scan the code, not the comments: a case commented out stays out of the run.
+local function strip_comments(text)
+	text = text:gsub("/%*.-%*/", "")
+	text = text:gsub("//[^\n]*", "")
+	return text
+end
+
+local cases, case_owner = {}, {}
+local file_cases = {}
+for _, file in ipairs(test_sources) do
+	local text = strip_comments(io.readfile(file) or "")
+	local names = {}
+	for name in text:gmatch("RG_TEST%s*%(%s*([%a_][%w_]*)%s*%)") do
+		names[#names + 1] = name
+	end
+	for name in text:gmatch("\nvoid%s+([%a_][%w_]*)%s*%(%s*void%s*%)") do
+		if name:match("^test_") then
+			names[#names + 1] = name
+		end
+	end
+	-- A test file that contributes no case is a coverage hole, not a tidy file:
+	-- it is globbed, compiled and linked into the runner but never executed.
+	-- Fail the build here rather than let it drop out quietly.
+	if #names == 0 then
+		error(string.format(
+			"%s defines no test case; a case is RG_TEST(name) or void test_name(void)", file))
+	end
+	for _, name in ipairs(names) do
+		if case_owner[name] then
+			error(string.format("test case %s is defined in both %s and %s", name, case_owner[name], file))
+		end
+		case_owner[name] = file
+		cases[#cases + 1] = name
+	end
+	file_cases[#file_cases + 1] = { file = file, count = #names }
+end
+
+if #cases == 0 then
+	error("no test cases found in tests/test_*.c -- run premake5 from the repository root")
+end
+
+os.mkdir(path.join(_MAIN_SCRIPT_DIR, "tests/generated"))
+local registry_path = path.join(_MAIN_SCRIPT_DIR, "tests/generated/registry.c")
+local registry = io.open(registry_path, "wb")
+if not registry then
+	error("cannot write " .. registry_path .. " (run premake5 from the repository root)")
+end
+registry:write("/* Generated by premake5.lua from tests/test_*.c. Do not edit, do not commit. */\n")
+registry:write("#include \"harness.h\"\n\n")
+for _, name in ipairs(cases) do
+	registry:write(string.format("void %s(void);\n", name))
+end
+registry:write("\n/* Every globbed test file and the cases it contributes. main.c refuses to\n")
+registry:write("   run a registry whose per-file counts do not add up to the case list, so a\n")
+registry:write("   test that stops being registered is a failed run, never a quieter suite. */\n")
+registry:write("const rg_test_source rg_test_sources[] = {\n")
+for _, entry in ipairs(file_cases) do
+	registry:write(string.format("\t{ \"%s\", %d },\n", entry.file, entry.count))
+end
+registry:write("};\n\n")
+registry:write("const unsigned int rg_test_source_count =\n")
+registry:write("\t(unsigned int)(sizeof(rg_test_sources) / sizeof(rg_test_sources[0]));\n\n")
+registry:write("const rg_test_entry rg_test_registry[] = {\n")
+for _, name in ipairs(cases) do
+	registry:write(string.format("\t{ \"%s\", %s },\n", name, name))
+end
+registry:write("};\n\n")
+registry:write("const unsigned int rg_test_registry_count =\n")
+registry:write("\t(unsigned int)(sizeof(rg_test_registry) / sizeof(rg_test_registry[0]));\n\n")
+registry:write("/* At least one case per test file, and no case arrived from nowhere. */\n")
+registry:write('_Static_assert(sizeof(rg_test_registry) / sizeof(rg_test_registry[0]) >= sizeof(rg_test_sources) / sizeof(rg_test_sources[0]),\n')
+registry:write('               "every tests/test_*.c must contribute at least one registered case");\n')
+registry:close()
+
+print(string.format("rgtests: %d cases from %d test files", #cases, #test_sources))
+print(string.format("sources: %d headless, %d device, %d executable", #core_sources,
+	#device_sources, #exe_sources))
+
+------------------------------------------------------------------------------
+-- Projects
+------------------------------------------------------------------------------
 
 workspace "RobotGame"
 	location "."
@@ -104,29 +236,41 @@ workspace "RobotGame"
 
 project "rgcore"
 	kind "StaticLib"
-	files { "src/core/**.c", "src/core/**.h", "src/scene/rg_scene.c", "src/scene/rg_scene.h", "src/input/rg_input.c", "src/input/rg_input.h", "src/view/**.c", "src/view/**.h", "src/gfx/rg_gfx_math.c", "src/gfx/rg_gfx_math.h", "src/planet/**.c", "src/planet/**.h", "src/phys/rg_phys.c", "src/phys/rg_phys_character.c", "src/phys/rg_phys.h", "src/audio/rg_synth.c", "src/audio/rg_mixer.c", "src/audio/rg_audio.h", "src/game/robot/**.c", "src/game/robot/**.h" }
+	files(core_sources)
 	includedirs(include_paths)
 	warnings "Extra"
 	buildoptions { "-Wshadow" }
 	targetdir "bin/%{cfg.buildcfg}"
 	objdir "build/obj/%{prj.name}/%{cfg.buildcfg}"
 
-project "rgplatform"
-	kind "StaticLib"
-	files { "src/audio/rg_device.c" }
-	includedirs(include_paths)
-	defines { "INITGUID" }
-	links { "rgcore", "ole32", "uuid" }
-	warnings "Extra"
-	buildoptions { "-Wshadow" }
-	targetdir "bin/%{cfg.buildcfg}"
-	objdir "build/obj/%{prj.name}/%{cfg.buildcfg}"
+-- The device library exists only while device sources do, because a static
+-- library with no translation units is an empty archive rather than a no-op.
+local has_device = #device_sources > 0
+if has_device then
+	project "rgplatform"
+		kind "StaticLib"
+		files(device_sources)
+		includedirs(include_paths)
+		defines { "INITGUID" }
+		links { "rgcore", "ole32", "uuid" }
+		warnings "Extra"
+		buildoptions { "-Wshadow" }
+		targetdir "bin/%{cfg.buildcfg}"
+		objdir "build/obj/%{prj.name}/%{cfg.buildcfg}"
+end
 
 project "RobotGame"
 	kind "WindowedApp"
-	files { "src/win32/**.c", "src/win32/**.h", "src/win32/**.rc" }
+	files(exe_sources)
 	includedirs(include_paths)
-	links { "rgplatform", "rgcore", "user32", "gdi32", "shell32", "winhttp", "ole32", "uuid", "m" }
+	local exe_links = { "rgcore", "user32", "gdi32", "shell32", "winhttp", "m" }
+	if has_device then
+		table.insert(exe_links, 1, "rgplatform")
+		for _, lib in ipairs({ "d3d11", "dxgi", "d3dcompiler", "ole32", "uuid", "xinput" }) do
+			exe_links[#exe_links + 1] = lib
+		end
+	end
+	links(exe_links)
 	warnings "Extra"
 	buildoptions { "-Wshadow" }
 	linkoptions { "-municode" }
@@ -136,7 +280,8 @@ project "RobotGame"
 
 project "rgtests"
 	kind "ConsoleApp"
-	files { "tests/**.c", "tests/**.h" }
+	files(test_sources)
+	files { "tests/main.c", "tests/generated/registry.c", "tests/**.h" }
 	includedirs(include_paths)
 	includedirs { "tests" }
 	links { "rgcore", "m" }

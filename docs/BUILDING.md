@@ -55,6 +55,23 @@ make -j"$(nproc)" config=debug_x64
 `premake5` must be re-run after changing `premake5.lua` or the version; the
 generated files are git-ignored.
 
+### Sources are discovered, not listed
+
+`premake5.lua` globs the tree and classifies every `.c` file by rule, so adding a
+module never edits it and never conflicts with another branch doing the same:
+
+| Source | Target |
+| --- | --- |
+| `src/win32/**` | the `RobotGame` executable |
+| `src/gfx/**` except `rg_gfx_math.*` | `rgplatform` (device library) |
+| any path whose name contains `device` | `rgplatform` (device library) |
+| everything else under `src/` | `rgcore` (headless, what the tests link) |
+
+Every directory under `src/` is on the include path, so there is no include list
+to extend either. `rgplatform` exists only while the tree has device sources.
+A device call in headless code fails the `rgtests` link, which is deliberate:
+CI runners have no GPU and no interactive desktop.
+
 Run the game with `bin/Release/RobotGame.exe`. Escape closes the window.
 
 ## Test
@@ -68,6 +85,20 @@ test is console-only and headless — no test may create a window, because CI
 runners have no interactive desktop. Tests print one line per case and a final
 `tests: N checks, M failures` summary that CI greps for; the runner exits
 non-zero when any check fails.
+
+### Test cases register themselves
+
+`tests/main.c` walks a table of cases, and `premake5.lua` writes that table to
+`tests/generated/registry.c` from the test files themselves. A case is any
+function a `tests/test_*.c` file defines as `RG_TEST(name)` or
+`void test_name(void)`. Adding a test file needs no edit to any list — there are
+no lists to edit — and `tests/generated/` is a git-ignored build artefact.
+
+Two guards keep that from hiding a coverage loss:
+
+- `premake5 gmake2` fails when a globbed `tests/test_*.c` contributes no case;
+- the runner refuses to report a green suite when the per-file case counts in
+  its table do not add up to the number of registered cases.
 
 Tests cover the parts of the program that decide what to do rather than touch the
 screen: version parsing and comparison, the fixed-timestep accumulator, the
