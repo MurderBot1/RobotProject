@@ -67,6 +67,62 @@ int main(void)
 	RG_RUN(test_texture_mips);
 	RG_RUN(test_asset_cache);
 	RG_RUN(test_asset_budget);
+	/* Flight model: hover, climb, tilt, modules, wind, determinism */
+	RG_RUN(test_drone_hover_holds_altitude);
+	RG_RUN(test_drone_climbs_and_descends);
+	RG_RUN(test_drone_tilt_translates);
+	RG_RUN(test_drone_modules_change_mass_and_handling);
+	RG_RUN(test_drone_yaw_follows_the_stick);
+	RG_RUN(test_drone_wind_changes_ground_speed);
+	RG_RUN(test_drone_freefall_is_finite);
+	RG_RUN(test_drone_replay_is_deterministic);
+	RG_RUN(test_drone_input_gate_and_trim);
+	RG_RUN(test_drone_stick_response_is_heading_independent);
+	RG_RUN(test_drone_tilt_is_limited);
+	RG_RUN(test_drone_top_speed_is_bounded);
+	RG_RUN(test_drone_state_is_fully_deterministic);
+
+	/* Four stabilised camera feeds */
+	RG_RUN(test_drone_cameras_face_four_ways);
+	RG_RUN(test_drone_camera_follows_the_airframe);
+	RG_RUN(test_drone_camera_stays_level_in_a_gust);
+	RG_RUN(test_drone_camera_locked_mode_is_rigid);
+	RG_RUN(test_drone_camera_switching_is_a_view_switch);
+
+	/* The four feeds as engine views */
+	RG_RUN(test_drone_views_register_four_feeds);
+	RG_RUN(test_drone_views_switch_is_a_view_switch);
+	RG_RUN(test_drone_views_track_the_airframe);
+
+	/* Scanner and turret module states */
+	RG_RUN(test_drone_module_states_are_four);
+	RG_RUN(test_drone_scanner_sweeps_and_reports);
+	RG_RUN(test_drone_scanner_respects_range_and_occlusion);
+	RG_RUN(test_drone_scanner_reports_age);
+	RG_RUN(test_drone_turret_aims_at_target);
+	RG_RUN(test_drone_turret_respects_arcs);
+	RG_RUN(test_drone_turret_fires_on_cadence);
+	RG_RUN(test_drone_turret_recoil_moves_the_drone);
+	RG_RUN(test_drone_turret_requires_module);
+	RG_RUN(test_drone_turret_leads_a_moving_target);
+	RG_RUN(test_drone_turret_ammunition_runs_out);
+
+	/* Hold, orbit, follow, return */
+	RG_RUN(test_drone_autopilot_holds_station);
+	RG_RUN(test_drone_autopilot_converges_from_offset);
+	RG_RUN(test_drone_autopilot_hold_is_stable_in_wind);
+	RG_RUN(test_drone_autopilot_orbit_stays_on_the_circle);
+	RG_RUN(test_drone_autopilot_follow_tracks_a_mover);
+	RG_RUN(test_drone_autopilot_return_switches_to_hold);
+	RG_RUN(test_drone_autopilot_yields_to_the_player);
+	RG_RUN(test_drone_autopilot_holds_in_a_gusting_wind);
+	RG_RUN(test_drone_autopilot_orbit_from_inside_the_circle);
+
+	/* Procedural part list and thruster audio */
+	RG_RUN(test_drone_geometry_module_states);
+	RG_RUN(test_drone_geometry_reports_hardpoints);
+	RG_RUN(test_drone_audio_rises_with_throttle);
+
 	printf("tests: %d checks, %d failures\n", rg_tests.checks, rg_tests.failures);
 	return rg_tests.failures == 0 ? 0 : 1;
 }
