@@ -36,6 +36,7 @@ typedef struct {
 	float vocal_cooldown;
 	float death_timer;
 	float vertical_speed;
+	float turn_rate;
 	float footstep_accum;
 	float last_hit_time;
 	uint16_t planted;   /* bit per limb: foot on the ground this tick */
@@ -64,12 +65,6 @@ typedef struct {
 	float origin_x;
 	float origin_z;
 } alien_grid;
-
-typedef struct {
-	uint32_t index;
-	uint8_t state;
-	uint8_t previous;
-} alien_event_slot;
 
 struct rg_alien_population {
 	rg_alien_population_desc desc;
@@ -130,7 +125,6 @@ typedef struct {
 	rg_alien_population *population;
 	const rg_alien_stimulus *stimuli;
 	uint32_t stimulus_count;
-	uint32_t batch_end;
 	float dt;
 	uint32_t tick;
 	/* Events are written at the creature's own index and flagged, so batches

@@ -22,7 +22,6 @@
 #define ALIEN_MEMORY_SECONDS 6.0f
 #define ALIEN_PANIC_SECONDS 3.2f
 #define ALIEN_PANIC_PROPAGATION 11.0f
-#define ALIEN_CORPSE_SECONDS 9.0f
 #define ALIEN_SPAWN_SECONDS 0.9f
 #define ALIEN_WANDER_MIN 2.2f
 #define ALIEN_WANDER_MAX 6.5f
@@ -103,10 +102,10 @@ typedef struct {
 } senses;
 
 static void sense(alien_batch *batch, const alien_slot *slot, const rg_alien_genome *genome,
-		  const rg_alien_species_def *def, senses *out)
+		  senses *out)
 {
 	rg_vec3 forward = heading_from_yaw(slot->yaw);
-	float radius = def->sense_radius * genome->sensory * rg_lerp_f(1.0f, genome->scale, 0.5f);
+	float radius = rg_alien_genome_sense_radius(genome);
 
 	out->threat = NULL;
 	out->prey = NULL;
@@ -183,9 +182,6 @@ static void enter_state(alien_batch *batch, alien_slot *slot, const rg_alien_gen
 		slot->panic = slot->panic > 0.0f ? slot->panic : ALIEN_PANIC_SECONDS;
 		slot->phase_timer = 0.0f;
 		break;
-	case RG_ALIEN_STATE_STUNNED:
-		slot->phase_timer = 0.35f + genome->mass * 0.0015f;
-		break;
 	case RG_ALIEN_STATE_SPAWN:
 		slot->phase_timer = ALIEN_SPAWN_SECONDS;
 		break;
@@ -236,7 +232,9 @@ static bool neighbour_panic(alien_batch *batch, const alien_slot *slot, uint32_t
 		if (batch->population->previous_state[other] != RG_ALIEN_STATE_FLEE) {
 			continue;
 		}
-		if (rg_v3_distance(slot->position, neighbour->position) < ALIEN_PANIC_PROPAGATION) {
+		/* Snapshot, not the live slot: another batch may already have written it. */
+		if (rg_v3_distance(slot->position, batch->population->grid.positions[other]) <
+		    ALIEN_PANIC_PROPAGATION) {
 			return true;
 		}
 	}
@@ -272,10 +270,11 @@ static rg_vec3 herd_centre(alien_batch *batch, const alien_slot *slot, uint32_t 
 		if (!(neighbour->flags & ALIEN_FLAG_ALIVE) || neighbour->species != slot->species) {
 			continue;
 		}
-		if (rg_v3_distance(slot->position, neighbour->position) > 16.0f) {
+		if (rg_v3_distance(slot->position, batch->population->grid.positions[other]) >
+		    16.0f) {
 			continue;
 		}
-		sum = rg_v3_add(sum, neighbour->position);
+		sum = rg_v3_add(sum, batch->population->grid.positions[other]);
 		count++;
 	}
 	if (out_count) {
@@ -306,7 +305,7 @@ static rg_vec3 separation(alien_batch *batch, const alien_slot *slot, uint32_t i
 		if (!(neighbour->flags & ALIEN_FLAG_ALIVE)) {
 			continue;
 		}
-		delta = rg_v3_sub(slot->position, neighbour->position);
+		delta = rg_v3_sub(slot->position, batch->population->grid.positions[other]);
 		delta.y = 0.0f;
 		distance = rg_v3_length(delta);
 		if (distance < 1e-3f) {
@@ -346,8 +345,10 @@ static rg_vec3 avoid_steep(alien_batch *batch, rg_vec3 direction, rg_vec3 positi
 	/* Turn along the contour; the sign comes from the creature, so half a pack
 	 * goes each way and they do not pile up at the bottom of the same cliff. */
 	{
-		float sign = signed_from(genome->seed, (uint32_t)(position.x * 7.0f)) >= 0.0f ? 1.0f
-											   : -1.0f;
+		/* A stable per-individual turn direction: hashing the position made the
+		 * choice flip every few centimetres, which cancelled the contour steer. */
+		float sign = signed_from(genome->seed, 0u) >= 0.0f ? 1.0f : -1.0f;
+
 		return rg_v3_normalize(rg_v3_add(rg_v3_scale(direction, 0.35f),
 						 rg_v3_scale(side, sign)));
 	}
@@ -382,7 +383,7 @@ void alien_behaviour_tick(alien_batch *batch, uint32_t index)
 	slot->vocal_cooldown = rg_max_f(0.0f, slot->vocal_cooldown - batch->dt);
 	slot->wander_timer -= batch->dt;
 
-	sense(batch, slot, genome, def, &view);
+	sense(batch, slot, genome, &view);
 
 	/* Panic spreads by watching your neighbours run, not by writing to them. */
 	if (slot->panic <= 0.0f && slot->state != RG_ALIEN_STATE_FLEE &&
@@ -466,7 +467,7 @@ void alien_behaviour_tick(alien_batch *batch, uint32_t index)
 			enter_state(batch, slot, genome, def, RG_ALIEN_STATE_FLEE);
 		} else if (slot->memory <= 0.0f) {
 			enter_state(batch, slot, genome, def, RG_ALIEN_STATE_PATROL);
-		} else if (distance_to_target < genome->reach + 0.6f &&
+		} else if (genome->damage > 0.0f && distance_to_target < genome->reach + 0.6f &&
 			   slot->attack_timer <= 0.0f) {
 			enter_state(batch, slot, genome, def, RG_ALIEN_STATE_ATTACK);
 		} else if (distance_to_target > def->approach_radius * 3.0f) {
@@ -511,8 +512,9 @@ void alien_behaviour_tick(alien_batch *batch, uint32_t index)
 		break;
 	}
 	case RG_ALIEN_STATE_FLEE:
-		if (slot->panic <= 0.0f && !view.threat &&
-		    slot->health >= slot->max_health * def->flee_health) {
+		/* Health never comes back, so flight ends on a bounded panic and a clear
+		 * horizon; otherwise one wound is a life sentence of running. */
+		if (slot->panic <= 0.0f && !view.threat && slot->state_time > 6.0f) {
 			enter_state(batch, slot, genome, def, RG_ALIEN_STATE_PATROL);
 		} else if (slot->panic <= 0.0f && view.threat && genome->aggression > 0.75f &&
 			   slot->health > slot->max_health * 0.5f) {
@@ -734,6 +736,7 @@ void alien_behaviour_tick(alien_batch *batch, uint32_t index)
 	 * something to face. */
 	{
 		float desired_yaw = slot->yaw;
+		float previous_yaw = slot->yaw;
 		float turn_limit;
 
 		if (goal.has_facing) {
@@ -744,6 +747,7 @@ void alien_behaviour_tick(alien_batch *batch, uint32_t index)
 		turn_limit = (can_fly ? 3.4f : 4.6f) * batch->dt;
 		slot->yaw = wrap_angle(slot->yaw + clampf(wrap_angle(desired_yaw - slot->yaw),
 							  -turn_limit, turn_limit));
+		slot->turn_rate = wrap_angle(slot->yaw - previous_yaw) / batch->dt;
 	}
 
 	/* Animation: gait from the distance actually covered, head towards the thing
@@ -751,12 +755,7 @@ void alien_behaviour_tick(alien_batch *batch, uint32_t index)
 	{
 		rg_vec3 planar = rg_v3(slot->velocity.x, 0.0f, slot->velocity.z);
 		float planar_speed = rg_v3_length(planar);
-		float turn_rate = rg_v3_length(planar) > 0.05f
-					 ? atan2f(planar.x, -planar.z) - slot->yaw
-					 : 0.0f;
-
-		rg_alien_anim_tick(genome, &slot->anim, batch->dt, planar_speed,
-				   wrap_angle(turn_rate) / rg_max_f(batch->dt, 1e-4f) * 0.1f);
+		rg_alien_anim_tick(genome, &slot->anim, batch->dt, planar_speed, slot->turn_rate);
 		if (slot->target && slot->state != RG_ALIEN_STATE_DEAD) {
 			rg_alien_anim_look(genome, &slot->anim, slot->target->position);
 		} else {

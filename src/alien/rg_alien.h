@@ -150,6 +150,9 @@ typedef struct {
 	float windup_seconds;
 	float recovery_seconds;
 	float migration_weight; /* 0 never migrates, 1 always does */
+	/* Trunk angle above horizontal: 0 is a flat lizard, ~0.95 a raptor standing
+	 * up over its hips. This is what makes a biped read as a biped. */
+	float posture;
 } rg_alien_species_def;
 
 const rg_alien_species_def *rg_alien_species_info(uint32_t species);
@@ -222,6 +225,7 @@ typedef struct {
 	float body_radius;
 	float hip_height;
 	float stride_length; /* metres at run speed, from limb length */
+	rg_vec3 joint_rest[RG_ALIEN_MAX_JOINTS]; /* rest pose in model space */
 	float half_width;    /* model half extents, for culling */
 	float half_length;
 	float height;
@@ -255,6 +259,7 @@ typedef struct {
 	uint32_t variant;
 	rg_vec3 bounds_min;
 	rg_vec3 bounds_max;
+	rg_vec3 *scratch_bitangents; /* generation scratch, arena-owned */
 } rg_alien_mesh;
 
 /* Generates the mesh for one morph variant into `arena`. LOD 0 is the full
@@ -437,8 +442,8 @@ uint32_t rg_alien_population_capacity(const rg_alien_population *population);
 uint32_t rg_alien_population_count(const rg_alien_population *population);
 uint32_t rg_alien_population_alive(const rg_alien_population *population);
 
-/* Spawns one creature; returns its index or RG_ALIEN_NO_INDEX-indexed capacity
- * when the population is full or the spawn point was refused. */
+/* Spawns one creature and returns its index, or RG_ALIEN_NO_INDEX when the
+ * population is full or the spawn point refused. */
 uint32_t rg_alien_population_spawn(rg_alien_population *population, uint8_t species,
 				   rg_vec3 position);
 /* Applies damage and knockback. Returns true when this hit killed it. */
@@ -455,6 +460,9 @@ void rg_alien_population_tick(rg_alien_population *population,
  * many were solved. Call once per frame, after the tick. */
 uint32_t rg_alien_population_pose(rg_alien_population *population, rg_vec3 viewer_position,
 				  const rg_alien_ground *ground);
+/* The slot a pose belongs to, for a renderer walking the pose list in order. */
+uint32_t rg_alien_population_posed_slot(const rg_alien_population *population,
+					uint32_t pose_index);
 /* The pose for creature `index`, or NULL when it is outside the budget. */
 const rg_alien_pose *rg_alien_population_pose_at(const rg_alien_population *population,
 						 uint32_t index);
@@ -490,7 +498,9 @@ rg_vec3 rg_alien_population_migration_target(const rg_alien_population *populati
 /* ------------------------------------------------------------------ voice -- */
 
 /* Renders one vocalisation into `frames` mono samples. Deterministic in the
- * event's seed. Amplitude is scaled to peak at `volume` (<= 1). */
+ * event's seed. Peaks at `volume` times the call's own loudness (0.35-1.0 by
+ * state and species), so a death cry is louder than idle chatter at the same
+ * mixer volume. */
 void rg_alien_voice_render(const rg_alien_vocal_event *event, uint32_t sample_rate,
 			   float *samples, uint32_t frames);
 /* One footstep/scuttle click, same contract. */

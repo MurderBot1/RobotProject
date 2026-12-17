@@ -190,7 +190,7 @@ static rg_vec3 solve_two_bone(rg_vec3 hip, rg_vec3 target, float upper_length,
 	} else {
 		direction = rg_v3_scale(to_target, 1.0f / distance);
 	}
-	distance = clampf(distance, minimum, maximum);
+	distance = maximum > minimum ? clampf(distance, minimum, maximum) : minimum;
 	*out_ankle = rg_v3_add(hip, rg_v3_scale(direction, distance));
 	*out_distance = distance;
 
@@ -290,17 +290,23 @@ static void leg_target(const rg_alien_genome *genome, const rg_alien_skeleton *s
 		lift *= idle;
 	}
 
-	model.x = limb->anchor_offset.x * (1.0f + normalized * 0.05f);
-	model.y = -skeleton->hip_height;
-	model.z = offset_z;
+	{
+		rg_vec3 splayed = rg_quat_rotate_vec3(
+			rg_quat_axis_angle(rg_v3(0.0f, 1.0f, 0.0f), limb->splay),
+			rg_v3(limb->anchor_offset.x * (1.0f + normalized * 0.05f), 0.0f, 0.0f));
 
-	world = to_world(context, rg_v3_add(model, rg_v3(0.0f, context->root.position.y, 0.0f)));
+		model.x = splayed.x;
+		model.z = splayed.z;
+	}
+	model.y = -skeleton->hip_height;
+	model.z += offset_z;
+
+	world = to_world(context, model);
 
 	if (context->grounded) {
 		height = ground_height(context, world);
 		/* Model-space height that puts the foot on the ground at this spot. */
-		model.y = (height - context->root.position.y) / context->scale_uniform +
-			  genome->limb_length * genome->scale * 0.02f;
+		model.y = (height - context->root.position.y) / context->scale_uniform + 0.012f;
 		*out_planted = stance;
 	} else {
 		*out_planted = false;
@@ -340,6 +346,9 @@ void rg_alien_pose_solve(const rg_alien_genome *genome, const rg_alien_skeleton 
 	rg_quat body;
 	rg_vec3 ground_up;
 
+	if (!out) {
+		return;
+	}
 	memset(out, 0, sizeof(*out));
 	if (!genome || !skeleton || !anim) {
 		return;
@@ -579,6 +588,7 @@ void rg_alien_pose_solve(const rg_alien_genome *genome, const rg_alien_skeleton 
 				rg_v3(0.0f, -1.0f, 0.0f),
 				rg_quat_rotate_vec3(rg_quat_conjugate(parent_rotation),
 						    upper_direction));
+			local[i] = upper_local;
 			context.rotation[i] = rg_quat_mul(parent_rotation, upper_local);
 			context.position[i] = hip;
 			context.scale[i] = rg_v3(1.0f, 1.0f, 1.0f);
@@ -667,9 +677,20 @@ void rg_alien_pose_palette(const rg_alien_skeleton *skeleton, const rg_alien_pos
 {
 	rg_vec3 position[RG_ALIEN_MAX_JOINTS];
 	rg_quat rotation[RG_ALIEN_MAX_JOINTS];
+	rg_vec3 rest[RG_ALIEN_MAX_JOINTS];
 
 	if (!skeleton || !pose || !out_matrices) {
 		return;
+	}
+	/* The mesh is generated in the rest pose, so the skinning matrix has to take
+	 * the rest transform back out: M = world * inverse(rest). Without that the
+	 * joints' own rest offsets are applied a second time and every creature is
+	 * stretched to twice its size. */
+	for (uint32_t i = 0; i < skeleton->joint_count; i++) {
+		const rg_alien_joint *joint = &skeleton->joints[i];
+
+		rest[i] = i == 0 ? joint->offset
+				 : rg_v3_add(rest[joint->parent], joint->offset);
 	}
 	for (uint32_t i = 0; i < skeleton->joint_count; i++) {
 		const rg_alien_joint *joint = &skeleton->joints[i];
@@ -686,6 +707,7 @@ void rg_alien_pose_palette(const rg_alien_skeleton *skeleton, const rg_alien_pos
 		}
 		matrix = rg_mat4_mul(rg_mat4_translate(position[i]), rg_quat_to_mat4(rotation[i]));
 		matrix = rg_mat4_mul(matrix, rg_mat4_scale(pose->scale[i]));
+		matrix = rg_mat4_mul(matrix, rg_mat4_translate(rg_v3_neg(rest[i])));
 		out_matrices[i] = matrix;
 	}
 }

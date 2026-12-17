@@ -294,8 +294,10 @@ void rg_alien_voice_render(const rg_alien_vocal_event *event, uint32_t sample_ra
 		float loudness = event->volume <= 0.0f ? 0.5f : event->volume;
 		float gain = loudness * recipe.magnitude / peak;
 
+		/* Normalised, not soft-clipped: the mixer needs the peak it was promised,
+		 * and tanh pulled every call 2-7 dB below its nominal level. */
 		for (uint32_t i = 0; i < frames && i < total; i++) {
-			samples[i] = tanhf(samples[i] * gain);
+			samples[i] = rg_clamp_f(samples[i] * gain, -1.0f, 1.0f);
 		}
 	}
 }

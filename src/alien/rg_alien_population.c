@@ -36,8 +36,18 @@ bool alien_grid_init(alien_grid *grid, rg_arena *arena, uint32_t capacity, float
 		     float world_extent)
 {
 	float span = world_extent > 1.0f ? world_extent * 2.2f : 900.0f;
-	int32_t dim = (int32_t)(span / cell_size) + 1;
-	uint32_t cells = (uint32_t)(dim * dim);
+	uint64_t cells_wide = (uint64_t)(span / cell_size) + 1u;
+	uint64_t cells;
+	int32_t dim;
+
+	/* A planet-scale extent would overflow int32 in dim*dim; cap the grid and let
+	 * far-apart creatures simply share a cell. */
+	if (cells_wide > 2048u) {
+		cells_wide = 2048u;
+		span = (float)cells_wide * cell_size;
+	}
+	dim = (int32_t)cells_wide;
+	cells = cells_wide * cells_wide;
 
 	memset(grid, 0, sizeof(*grid));
 	grid->cell_size = cell_size;
@@ -377,8 +387,19 @@ void rg_alien_population_despawn(rg_alien_population *population, uint32_t index
 		return;
 	}
 	slot = &population->slots[index];
+	if (!(slot->flags & (ALIEN_FLAG_ALIVE | ALIEN_FLAG_CORPSE))) {
+		/* Already free: despawning twice used to self-link the free list and hand
+		 * the same slot out to two creatures. */
+		return;
+	}
 	if (slot->flags & ALIEN_FLAG_ALIVE) {
 		population->alive--;
+	}
+	if (population->attack_valid) {
+		population->attack_valid[index] = 0;
+	}
+	if (population->vocal_valid) {
+		population->vocal_valid[index] = 0;
 	}
 	slot->flags = 0;
 	slot->state = RG_ALIEN_STATE_DEAD;
@@ -416,7 +437,10 @@ bool rg_alien_population_damage(rg_alien_population *population, uint32_t index,
 		slot->previous_state = RG_ALIEN_STATE_HUNT;
 		slot->death_timer = 0.0f;
 		slot->velocity = rg_v3_scale(slot->velocity, 0.25f);
-		slot->flags |= ALIEN_FLAG_CORPSE;
+		/* A corpse is not alive: leaving the ALIVE bit set made retirement
+		 * decrement the count a second time and let corpses steer the living. */
+		slot->previous_state = slot->state;
+		slot->flags = ALIEN_FLAG_CORPSE;
 		rg_alien_anim_die(genome, &slot->anim);
 		population->alive--;
 		population->stats.died++;
@@ -478,7 +502,7 @@ static uint32_t select_nearest(pose_candidate *list, uint32_t limit, const alien
 
 			candidate.distance = rg_v3_length_sq(delta);
 		}
-		if (rg_v3_length_sq(slot->position) < 0.0f) {
+		if (!rg_isfinite_f(candidate.distance)) {
 			continue;
 		}
 		candidate.index = i;
@@ -735,6 +759,15 @@ uint32_t rg_alien_population_pose(rg_alien_population *population, rg_vec3 viewe
 }
 
 /* -------------------------------------------------------------- accessors -- */
+
+uint32_t rg_alien_population_posed_slot(const rg_alien_population *population,
+					uint32_t pose_index)
+{
+	if (!population || pose_index >= population->posed) {
+		return ALIEN_NONE;
+	}
+	return population->pose_slots[pose_index];
+}
 
 const rg_alien_pose *rg_alien_population_pose_at(const rg_alien_population *population,
 						 uint32_t index)

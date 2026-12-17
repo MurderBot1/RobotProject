@@ -76,16 +76,26 @@ void rg_alien_skeleton_build(const rg_alien_genome *genome, rg_alien_skeleton *o
 		joint++;
 	}
 
-	/* Spine: forward along -Z, rising a little toward the shoulders. */
+	/* Spine: forward along -Z and up by the species' posture, so a biped stands
+	 * over its hips with its head high instead of cantilevered forward. */
+	{
+	float posture = rg_alien_species_info(genome->species)->posture;
+	float step_up = sinf(posture);
+	float step_forward = cosf(posture);
+
+	if (step_forward < 0.15f) {
+		step_forward = 0.15f;
+	}
 	for (uint32_t i = 0; i < spine; i++) {
 		rg_alien_joint *node = &out->joints[joint];
 		float segment = body_len / (float)spine;
-		node->offset = rg_v3(0.0f, segment * 0.06f, -segment);
+		node->offset = rg_v3(0.0f, segment * step_up, -segment * step_forward);
 		node->radius = body_r * (0.82f + 0.18f * ((float)(i + 1) / (float)spine));
 		node->parent = (uint8_t)(joint - 1);
 		node->kind = RG_ALIEN_JOINT_SPINE;
 		node->limb = RG_ALIEN_NO_JOINT;
 		joint++;
+	}
 	}
 
 	/* Neck, head, jaw. */
@@ -100,7 +110,7 @@ void rg_alien_skeleton_build(const rg_alien_genome *genome, rg_alien_skeleton *o
 
 		rg_alien_joint *head = &out->joints[joint];
 		head->offset = rg_v3(0.0f, body_r * 0.18f, -body_r * 0.95f);
-		head->radius = body_r * 0.80f;
+		head->radius = body_r * 0.95f;
 		head->parent = (uint8_t)(joint - 1);
 		head->kind = RG_ALIEN_JOINT_HEAD;
 		head->limb = RG_ALIEN_NO_JOINT;
@@ -109,7 +119,7 @@ void rg_alien_skeleton_build(const rg_alien_genome *genome, rg_alien_skeleton *o
 
 		rg_alien_joint *jaw = &out->joints[joint];
 		jaw->offset = rg_v3(0.0f, -body_r * 0.34f, -body_r * 0.30f);
-		jaw->radius = body_r * 0.34f;
+		jaw->radius = body_r * 0.42f;
 		jaw->parent = (uint8_t)(joint - 1);
 		jaw->kind = RG_ALIEN_JOINT_JAW;
 		jaw->limb = RG_ALIEN_NO_JOINT;
@@ -119,6 +129,21 @@ void rg_alien_skeleton_build(const rg_alien_genome *genome, rg_alien_skeleton *o
 
 	/* Limbs. Pairs run front to back, each anchored on the spine so a bending back
 	 * carries its legs with it. */
+	/* Rest positions so far, so a limb can hang from the trunk at hip height even
+	 * when the trunk is standing up. */
+	{
+		rg_vec3 accumulated[RG_ALIEN_MAX_JOINTS];
+
+		accumulated[0] = out->joints[0].offset;
+		for (uint32_t i = 1; i < joint; i++) {
+			accumulated[i] = rg_v3_add(accumulated[out->joints[i].parent],
+						   out->joints[i].offset);
+		}
+		for (uint32_t i = 0; i < joint; i++) {
+			out->joint_rest[i] = accumulated[i];
+		}
+	}
+
 	pairs = genome->limbs / 2u;
 	if (pairs > RG_ALIEN_MAX_LIMBS / 2u) {
 		pairs = RG_ALIEN_MAX_LIMBS / 2u;
@@ -132,6 +157,10 @@ void rg_alien_skeleton_build(const rg_alien_genome *genome, rg_alien_skeleton *o
 		if (pairs > 1) {
 			anchor_step = (uint32_t)((float)(pairs - 1u - pair) *
 						 ((float)spine / (float)pairs));
+		} else if (spine >= 1) {
+			/* A biped's legs sit under the centre of mass, one spine joint ahead
+			 * of the hips, or the animal reads as a diving board on two sticks. */
+			anchor_step = 1u;
 		}
 		anchor = (uint8_t)(out->root_joint + anchor_step);
 		if (anchor > out->root_joint + out->spine_count) {
@@ -152,14 +181,25 @@ void rg_alien_skeleton_build(const rg_alien_genome *genome, rg_alien_skeleton *o
 			limb->side = (uint8_t)side;
 			limb->upper_length = upper_len;
 			limb->lower_length = lower_len;
-			limb->radius = body_r * 0.30f;
-			limb->anchor_offset =
-				rg_v3(sign * (body_r * 0.78f + upper_len * 0.18f), 0.0f, 0.0f);
+			limb->radius = body_r * 0.42f;
 			/* A crawl splays wide; a walk keeps its feet near the body line. */
 			splay = genome->locomotion == RG_ALIEN_LOCOMOTION_CRAWL
 					? rg_lerp_f(0.35f, 0.95f, ratio)
 					: rg_lerp_f(0.10f, 0.30f, ratio);
 			limb->splay = sign * splay;
+			/* Hang the shoulder from the trunk's hip line, not from wherever the
+			 * tilted spine happens to be, or the legs cannot reach the ground;
+			 * and turn it out by the splay so a crawler walks wide. */
+			{
+				rg_vec3 anchor_rest = out->joint_rest[anchor];
+				rg_vec3 target = rg_v3(sign * (body_r * 0.78f + upper_len * 0.18f),
+						       hip, anchor_rest.z);
+				rg_quat splay_rotation =
+					rg_quat_axis_angle(rg_v3(0.0f, 1.0f, 0.0f), limb->splay);
+
+				limb->anchor_offset = rg_quat_rotate_vec3(
+					splay_rotation, rg_v3_sub(target, anchor_rest));
+			}
 
 			/* Tripod alternation for six legs, trot for four, alternate for two. */
 			if (pairs == 3) {
@@ -201,7 +241,8 @@ void rg_alien_skeleton_build(const rg_alien_genome *genome, rg_alien_skeleton *o
 			limb_index++;
 		}
 	}
-	out->limb_count = (uint8_t)limb_index;
+	out->limb_count = (uint8_t)(limb_index > RG_ALIEN_MAX_LIMBS ? RG_ALIEN_MAX_LIMBS
+								   : limb_index);
 
 	/* Tail: back from the root, its own chain. */
 	if (out->tail_count > 0) {
@@ -210,7 +251,7 @@ void rg_alien_skeleton_build(const rg_alien_genome *genome, rg_alien_skeleton *o
 			rg_alien_joint *node = &out->joints[joint];
 			float t = (float)(i + 1) / (float)out->tail_count;
 			node->offset = rg_v3(0.0f, -body_r * 0.12f * (1.0f - t), body_len * 0.22f);
-			node->radius = body_r * (0.55f - 0.32f * t);
+			node->radius = body_r * (0.62f - 0.55f * t);
 			node->parent = i == 0 ? out->root_joint : (uint8_t)(joint - 1);
 			node->kind = RG_ALIEN_JOINT_TAIL;
 			node->limb = RG_ALIEN_NO_JOINT;
@@ -219,7 +260,8 @@ void rg_alien_skeleton_build(const rg_alien_genome *genome, rg_alien_skeleton *o
 	}
 
 	/* Wings: two chains off the shoulders, spanning outward and slightly back. */
-	if (genome->locomotion == RG_ALIEN_LOCOMOTION_FLY) {
+	if (genome->locomotion == RG_ALIEN_LOCOMOTION_FLY &&
+	    limb_index + 2u <= RG_ALIEN_MAX_LIMBS) {
 		float span = limb_len * 2.4f + body_len * 0.8f;
 		uint8_t anchor = (uint8_t)(out->root_joint + out->spine_count);
 
@@ -271,34 +313,49 @@ void rg_alien_skeleton_build(const rg_alien_genome *genome, rg_alien_skeleton *o
 			limb_index++;
 		}
 		out->wing_count = 2;
-		out->limb_count = (uint8_t)limb_index;
+		out->limb_count = (uint8_t)(limb_index > RG_ALIEN_MAX_LIMBS ? RG_ALIEN_MAX_LIMBS
+								   : limb_index);
 	}
 
 	out->joint_count = (uint8_t)joint;
 	out->stride_length = limb_len * 1.8f;
 
 	{
+		/* Bounds of the drawn creature, taken from the joint rest pose plus the
+		 * parts that stick out past it: the snout, claws, spines and tail. */
 		float half_width = body_r;
-		float half_length = body_len * 0.75f;
-		float height = hip + body_r * 1.4f;
+		float half_length = body_r;
+		float low = hip;
+		float high = hip;
+		float snout = out->joints[out->head_joint].radius * 2.6f * 0.62f;
 
-		for (uint32_t i = 0; i < out->limb_count; i++) {
-			const rg_alien_limb *limb = &out->limbs[i];
-			float reach = limb->upper_length + limb->lower_length;
-			float span = fabsf(limb->anchor_offset.x) + reach * 0.55f;
-			if (span > half_width) {
-				half_width = span;
+		for (uint32_t i = 0; i < out->joint_count; i++) {
+			const rg_vec3 point = out->joint_rest[i];
+			float reach = out->joints[i].radius;
+
+			if (fabsf(point.x) + reach > half_width) {
+				half_width = fabsf(point.x) + reach;
 			}
-			if (reach + body_r > height) {
-				height = reach + body_r;
+			if (fabsf(point.z) + reach > half_length) {
+				half_length = fabsf(point.z) + reach;
+			}
+			if (point.y - reach < low) {
+				low = point.y - reach;
+			}
+			if (point.y + reach > high) {
+				high = point.y + reach;
 			}
 		}
-		if (out->tail_count > 0) {
-			half_length += body_len * 0.22f * (float)out->tail_count;
+		if (out->head_joint < out->joint_count) {
+			half_length += snout;
 		}
+		/* Spines reach above the spine, claws reach past the feet. */
+		half_length += body_r * 0.6f;
+		high += body_r * 1.6f;
+		low -= body_r * 0.4f;
 		out->half_width = half_width;
 		out->half_length = half_length;
-		out->height = height;
+		out->height = high > low ? high : fabsf(low);
 	}
 }
 
@@ -419,9 +476,19 @@ static void emit_tube(mesh_builder *builder, const mesh_section *sections, uint3
 {
 	uint32_t previous_first = 0;
 	uint32_t ring = builder->ring;
+	bool flip;
 
 	if (count < 2 || ring < 3) {
 		return;
+	}
+	{
+		/* A loft is only outward-facing when (side, up) is right-handed against
+		 * the direction the sections travel. The body runs along -Z with a +X/+Y
+		 * basis, so without this the whole torso came out inside-out. */
+		rg_vec3 travel = rg_v3_sub(sections[count - 1].centre, sections[0].centre);
+		rg_vec3 handed = rg_v3_cross(sections[0].side, sections[0].up);
+
+		flip = rg_v3_dot(handed, travel) < 0.0f;
 	}
 	for (uint32_t i = 0; i < count; i++) {
 		uint32_t base = builder->vertex_count;
@@ -439,8 +506,14 @@ static void emit_tube(mesh_builder *builder, const mesh_section *sections, uint3
 						       rg_v2(sections[i].u_base + 0.125f, sections[i].v),
 						       sections[i].skin);
 				for (uint32_t k = 0; k < ring; k++) {
-					builder_triangle(builder, centre, base + (k + 1u) % ring,
-							 base + k);
+					uint32_t a = base + k;
+					uint32_t b = base + (k + 1u) % ring;
+
+					if (flip) {
+						builder_triangle(builder, centre, a, b);
+					} else {
+						builder_triangle(builder, centre, b, a);
+					}
 				}
 			}
 		} else {
@@ -449,8 +522,14 @@ static void emit_tube(mesh_builder *builder, const mesh_section *sections, uint3
 				uint32_t b = previous_first + (k + 1u) % ring;
 				uint32_t c = base + (k + 1u) % ring;
 				uint32_t d = base + k;
-				builder_triangle(builder, a, b, c);
-				builder_triangle(builder, a, c, d);
+
+				if (flip) {
+					builder_triangle(builder, a, c, b);
+					builder_triangle(builder, a, d, c);
+				} else {
+					builder_triangle(builder, a, b, c);
+					builder_triangle(builder, a, c, d);
+				}
 			}
 		}
 		previous_first = base;
@@ -460,8 +539,15 @@ static void emit_tube(mesh_builder *builder, const mesh_section *sections, uint3
 		uint32_t centre = builder_vertex(builder, last->centre,
 						 rg_v2(last->u_base + 0.125f, last->v), last->skin);
 		for (uint32_t k = 0; k < ring; k++) {
-			builder_triangle(builder, centre, previous_first + (k + 1u) % ring,
-					 previous_first + k);
+			uint32_t a = previous_first + k;
+			uint32_t b = previous_first + (k + 1u) % ring;
+
+			/* The end cap faces the other way, so its fan runs against the start. */
+			if (flip) {
+				builder_triangle(builder, centre, b, a);
+			} else {
+				builder_triangle(builder, centre, a, b);
+			}
 		}
 	}
 }
@@ -496,10 +582,10 @@ static void emit_cone(mesh_builder *builder, rg_vec3 base, rg_vec3 direction, fl
 static void emit_sphere(mesh_builder *builder, rg_vec3 centre, float radius, rg_alien_skin skin,
 			float u_base)
 {
-	mesh_section sections[5];
+	mesh_section sections[7];
 
-	for (uint32_t i = 0; i < 5; i++) {
-		float v = (float)i / 4.0f;
+	for (uint32_t i = 0; i < 7; i++) {
+		float v = (float)i / 6.0f;
 		float angle = (v - 0.5f) * RG_PI;
 		float ring = cosf(angle);
 		memset(&sections[i], 0, sizeof(sections[i]));
@@ -512,7 +598,7 @@ static void emit_sphere(mesh_builder *builder, rg_vec3 centre, float radius, rg_
 		sections[i].u_base = u_base;
 		sections[i].v = v * 0.04f;
 	}
-	emit_tube(builder, sections, 5, false, false);
+	emit_tube(builder, sections, 7, false, false);
 }
 
 /* Head: a tapered skull along -Z with a brow ridge, plus a jaw that opens. */
@@ -556,12 +642,12 @@ static void emit_head(mesh_builder *builder, const rg_alien_genome *genome,
 			float t = (float)i / 3.0f;
 			memset(&jaw_sections[i], 0, sizeof(jaw_sections[i]));
 			jaw_sections[i].centre =
-				rg_v3(jaw.x, jaw.y - jaw_radius * 0.10f * t,
-				      jaw.z - length * 0.55f * t);
+				rg_v3(jaw.x, jaw.y - jaw_radius * 0.12f * t,
+				      jaw.z - length * 0.34f * t);
 			jaw_sections[i].side = rg_v3(1.0f, 0.0f, 0.0f);
 			jaw_sections[i].up = rg_v3(0.0f, 1.0f, 0.0f);
-			jaw_sections[i].rx = jaw_radius * (1.0f - t * 0.45f);
-			jaw_sections[i].ry = jaw_radius * 0.55f * (1.0f - t * 0.35f);
+			jaw_sections[i].rx = jaw_radius * (1.15f - t * 0.45f);
+			jaw_sections[i].ry = jaw_radius * 0.78f * (1.0f - t * 0.30f);
 			jaw_sections[i].skin = skin_one(skeleton->jaw_joint);
 			jaw_sections[i].u_base = 0.30f;
 			jaw_sections[i].v = t * 0.1f;
@@ -569,18 +655,30 @@ static void emit_head(mesh_builder *builder, const rg_alien_genome *genome,
 		emit_tube(builder, jaw_sections, 4, true, true);
 	}
 
-	/* Eyes sit in the accent uv region, so the surface shader glows them. */
+	/* Eyes sit in the accent uv region, so the surface shader glows them. Seated
+	 * on the brow section's actual ellipse: the loft offsets its sections along
+	 * z, so an eye placed off the raw param floats clear of the nose. */
 	{
-		float eye_radius = radius * 0.16f;
-		float spread = radius * 0.62f;
+		float eye_radius = radius * 0.115f;
+		const float brow_t = 0.32f;
+		float brow_z = head.z - length * brow_t + radius * 0.9f;
+		float brow_y = head.y + radius * 0.10f * sinf(brow_t * RG_PI);
+		float brow_rx = radius * 0.90f;
+		float brow_ry = brow_rx * 0.86f;
 
 		for (uint32_t eye = 0; eye < genome->eyes; eye++) {
 			float lane = genome->eyes == 1
 					     ? 0.0f
 					     : ((float)eye / (float)(genome->eyes - 1)) * 2.0f - 1.0f;
-			rg_vec3 centre = rg_v3(head.x + lane * spread,
-					       head.y + radius * 0.22f - fabsf(lane) * radius * 0.04f,
-					       head.z - length * 0.62f);
+			float angle = (0.72f + fabsf(lane) * 0.18f) * RG_PI * 0.5f;
+			float side = lane == 0.0f ? 1.0f : (lane < 0.0f ? -1.0f : 1.0f);
+			float out_x = side * brow_rx * cosf(angle);
+			float out_y = brow_ry * sinf(angle) + lane * brow_ry * 0.16f;
+			/* Pull the centre just inside the surface so most of the sphere is
+			 * embedded and only a lit dome shows. */
+			rg_vec3 centre = rg_v3(head.x + out_x * 0.82f, brow_y + out_y * 0.82f,
+					       brow_z - fabsf(lane) * radius * 0.10f);
+
 			emit_sphere(builder, centre, eye_radius, skin_one(skeleton->head_joint),
 				    0.80f);
 		}
@@ -622,7 +720,12 @@ static void emit_body(mesh_builder *builder, const rg_alien_genome *genome,
 		uint32_t segment = (uint32_t)along;
 		float local = along - (float)segment;
 		uint32_t next = segment + 1u < chain_length ? segment + 1u : segment;
-		float radius_profile = 0.46f + 0.54f * sinf(rg_clamp01(t * 0.94f + 0.03f) * RG_PI);
+		float radius_profile =
+			0.40f + 0.55f * sinf(rg_clamp01(t * 0.80f + 0.10f) * RG_PI);
+		/* Shoulders and haunches: a swell at each end of the trunk, a waist
+		 * between them, which is what makes a body read as an animal. */
+		radius_profile += 0.22f * expf(-powf((t - 0.20f) * 6.0f, 2.0f));
+		radius_profile += 0.16f * expf(-powf((t - 0.72f) * 7.0f, 2.0f));
 
 		if (genome->locomotion == RG_ALIEN_LOCOMOTION_SLITHER) {
 			radius_profile = 0.58f + 0.42f * sinf(rg_clamp01(t) * RG_PI * 0.85f + 0.2f);
@@ -633,7 +736,9 @@ static void emit_body(mesh_builder *builder, const rg_alien_genome *genome,
 		sections[i].up = rg_v3(0.0f, 1.0f, 0.0f);
 		sections[i].rx = skeleton->body_radius * radius_profile;
 		sections[i].ry = sections[i].rx *
-				 (genome->locomotion == RG_ALIEN_LOCOMOTION_CRAWL ? 0.62f : 0.82f);
+				 (genome->locomotion == RG_ALIEN_LOCOMOTION_CRAWL   ? 0.58f
+				  : genome->locomotion == RG_ALIEN_LOCOMOTION_SLITHER ? 0.92f
+									      : 1.06f);
 		sections[i].plate = plate;
 		sections[i].lobes = 5.0f;
 		sections[i].lobe_phase = (float)i * 0.9f;
@@ -649,9 +754,13 @@ static void emit_limb(mesh_builder *builder, const rg_alien_skeleton *skeleton,
 		      const rg_alien_limb *limb, const rg_vec3 *rest)
 {
 	rg_vec3 path[3] = { rest[limb->upper], rest[limb->lower], rest[limb->tip] };
-	mesh_section sections[7];
-	uint32_t count = builder->ring > 10 ? 7u : 5u;
+	mesh_section sections[12];
+	uint32_t count = builder->ring > 20 ? 11u : (builder->ring > 9 ? 6u : 4u);
 	float radius = skeleton->joints[limb->upper].radius;
+
+	if (count > 12u) {
+		count = 12u;
+	}
 
 	for (uint32_t i = 0; i < count; i++) {
 		float t = (float)i / (float)(count - 1u);
@@ -660,13 +769,13 @@ static void emit_limb(mesh_builder *builder, const rg_alien_skeleton *skeleton,
 		float local = rg_clamp01(along - (float)segment);
 		uint16_t near_joint = (uint16_t)(segment == 0 ? limb->upper : limb->lower);
 		uint16_t far_joint = (uint16_t)(segment == 0 ? limb->lower : limb->tip);
-		float bulge = local > 0.45f && local < 0.55f ? 1.18f : 1.0f;
+		float bulge = local > 0.42f && local < 0.58f ? 1.34f : 1.0f;
 
 		memset(&sections[i], 0, sizeof(sections[i]));
 		sections[i].centre = rg_v3_lerp(path[segment], path[segment + 1u], local);
 		sections[i].side = rg_v3(1.0f, 0.0f, 0.0f);
 		sections[i].up = rg_v3(0.0f, 0.0f, 1.0f);
-		sections[i].rx = radius * rg_lerp_f(1.0f, 0.42f, t) * bulge;
+		sections[i].rx = radius * rg_lerp_f(1.25f, 0.40f, powf(t, 0.8f)) * bulge;
 		sections[i].ry = sections[i].rx;
 		sections[i].skin = skin_blend(near_joint, far_joint, local);
 		sections[i].u_base = 0.55f;
@@ -696,9 +805,9 @@ static void emit_spines(mesh_builder *builder, const rg_alien_genome *genome,
 		rg_vec3 centre = rest[joint];
 		float height = radius * rg_lerp_f(1.5f, 0.7f, t);
 
-		centre = rg_v3_add(centre, rg_v3(0.0f, radius * 0.82f, 0.0f));
-		emit_cone(builder, centre, rg_v3(0.0f, 0.85f, 0.55f), radius * 0.20f, height,
-			  skin_one((uint16_t)joint), 0.6f);
+		centre = rg_v3_add(centre, rg_v3(0.0f, radius * 0.70f, 0.0f));
+		emit_cone(builder, centre, rg_v3(0.0f, 0.86f, 0.50f), radius * 0.30f,
+			  height * 0.85f, skin_one((uint16_t)joint), 0.6f);
 	}
 }
 
@@ -850,6 +959,8 @@ static void build_parts(mesh_builder *builder, const rg_alien_genome *genome,
  * array, then normalised. */
 static void finish_vertices(rg_alien_mesh *mesh)
 {
+	rg_vec3 *bitangents = mesh->scratch_bitangents;
+
 	for (uint32_t i = 0; i + 2u < mesh->index_count; i += 3u) {
 		uint32_t ia = mesh->indices[i];
 		uint32_t ib = mesh->indices[i + 1u];
@@ -860,6 +971,7 @@ static void finish_vertices(rg_alien_mesh *mesh)
 		rg_vec3 edge1 = rg_v3_sub(pb, pa);
 		rg_vec3 edge2 = rg_v3_sub(pc, pa);
 		rg_vec3 face = rg_v3_cross(edge1, edge2);
+		rg_vec3 bitangent = rg_v3(0.0f, 0.0f, 0.0f);
 		rg_vec2 duv1 = rg_v2_sub(mesh->vertices[ib].uv, mesh->vertices[ia].uv);
 		rg_vec2 duv2 = rg_v2_sub(mesh->vertices[ic].uv, mesh->vertices[ia].uv);
 		float determinant = duv1.x * duv2.y - duv1.y * duv2.x;
@@ -867,8 +979,12 @@ static void finish_vertices(rg_alien_mesh *mesh)
 
 		if (fabsf(determinant) > 1e-8f) {
 			float r = 1.0f / determinant;
+
 			tangent = rg_v3_scale(
 				rg_v3_sub(rg_v3_scale(edge1, duv2.y), rg_v3_scale(edge2, duv1.y)),
+				r);
+			bitangent = rg_v3_scale(
+				rg_v3_sub(rg_v3_scale(edge2, duv1.x), rg_v3_scale(edge1, duv2.x)),
 				r);
 		}
 		mesh->vertices[ia].normal = rg_v3_add(mesh->vertices[ia].normal, face);
@@ -883,6 +999,9 @@ static void finish_vertices(rg_alien_mesh *mesh)
 		mesh->vertices[ic].tangent.x += tangent.x;
 		mesh->vertices[ic].tangent.y += tangent.y;
 		mesh->vertices[ic].tangent.z += tangent.z;
+		bitangents[ia] = rg_v3_add(bitangents[ia], bitangent);
+		bitangents[ib] = rg_v3_add(bitangents[ib], bitangent);
+		bitangents[ic] = rg_v3_add(bitangents[ic], bitangent);
 	}
 
 	for (uint32_t i = 0; i < mesh->vertex_count; i++) {
@@ -903,7 +1022,10 @@ static void finish_vertices(rg_alien_mesh *mesh)
 			rg_v3_sub(tangent, rg_v3_scale(normal, rg_v3_dot(tangent, normal))));
 		side = rg_v3_normalize(rg_v3_cross(normal, tangent));
 		up = rg_v3_cross(tangent, side);
-		handedness = rg_v3_dot(up, normal) < 0.0f ? -1.0f : 1.0f;
+		/* The sign comes from the UV gradient, which is what mirrored islands
+		 * change: the tangent frame alone cannot tell you. */
+		handedness = rg_v3_dot(side, bitangents[i]) < 0.0f ? -1.0f : 1.0f;
+		(void)up;
 		mesh->vertices[i].normal = normal;
 		mesh->vertices[i].tangent = rg_v4(tangent.x, tangent.y, tangent.z, handedness);
 	}
@@ -929,12 +1051,12 @@ bool rg_alien_mesh_build(rg_arena *arena, const rg_alien_genome *genome, uint32_
 	rest_positions(&skeleton, rest);
 
 	memset(&builder, 0, sizeof(builder));
-	builder.ring = lod == 0 ? 14u : (lod == 1 ? 8u : 6u);
-	samples = lod == 0 ? (uint32_t)skeleton.spine_count * 3u + 3u : (lod == 1 ? 6u : 4u);
+	builder.ring = lod == 0 ? 28u : (lod == 1 ? 12u : 6u);
+	samples = lod == 0 ? (uint32_t)skeleton.spine_count * 6u + 5u : (lod == 1 ? 7u : 4u);
 	if (samples > 24) {
 		samples = 24;
 	}
-	columns = lod == 0 ? 6u : 3u;
+	columns = lod == 0 ? 8u : 3u;
 
 	/* Pass one: count. */
 	build_parts(&builder, genome, &skeleton, rest, samples, columns);
@@ -969,6 +1091,12 @@ bool rg_alien_mesh_build(rg_arena *arena, const rg_alien_genome *genome, uint32_
 	out->lod = lod;
 	out->species = genome->species;
 	out->variant = genome->variant;
+	out->scratch_bitangents = rg_arena_alloc_zero(
+		arena, (size_t)out->vertex_count * sizeof(rg_vec3), RG_ARENA_DEFAULT_ALIGN);
+	if (!out->scratch_bitangents) {
+		memset(out, 0, sizeof(*out));
+		return false;
+	}
 	finish_vertices(out);
 
 	out->bounds_min = rg_v3(1e30f, 1e30f, 1e30f);

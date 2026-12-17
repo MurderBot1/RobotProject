@@ -34,7 +34,7 @@ individuals are identical.
 
 ## Genome
 
-`rg_alien_genome` is the whole creature in 96 bytes: 32-bit seed, species, morph
+`rg_alien_genome` is the whole creature in one flat struct of about 112 bytes: 32-bit seed, species, morph
 variant, limb/segment/tail counts, scale and proportion floats, temperament
 floats, stats, and two palette colours. It is derived deterministically from
 `(population seed, species, spawn index)` through SplitMix64, so a planet seed
@@ -117,8 +117,8 @@ timid, `→ STUNNED` on a heavy hit, `→ DEAD` at zero health.
 - **Perception** is a stimulus list the game feeds in each tick (robot, drones,
   scientists: position, radius, hostility). Each creature keeps a last-known
   position with a decay timer, so a creature that loses sight still walks to where
-  you were. Vision is a range plus a ±100° cone with a wider "something moved"
-  radius behind.
+  you were. Vision is a range plus a ±65° forward cone plus an all-round
+  radius for anything close.
 - **Patrol** wanders inside a home radius, pausing at intervals, choosing
   bearings from a hashed random stream (no hidden RNG state, so parallel ticks
   reproduce).

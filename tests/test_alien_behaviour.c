@@ -277,16 +277,18 @@ RG_TEST(test_alien_tick_is_deterministic_across_workers)
 	RG_CHECK(jobs != NULL);
 
 	desc = test_desc();
-	desc.capacity = 128u;
+	/* Must exceed ALIEN_BATCH (128) or the parallel run is a single chunk and the
+	 * test cannot see a cross-batch race. */
+	desc.capacity = 640u;
 	desc.jobs = NULL;
 	inline_population = rg_alien_population_create(&arena_a, &desc);
 	desc.jobs = jobs;
 	parallel_population = rg_alien_population_create(&arena_b, &desc);
 
-	for (uint32_t i = 0; i < 24; i++) {
+	for (uint32_t i = 0; i < 200; i++) {
 		uint32_t species = i % RG_ALIEN_SPECIES_COUNT;
-		rg_vec3 point = rg_v3((float)(i % 6) * 2.0f - 6.0f, 0.0f,
-				      (float)(i / 6) * 2.0f - 4.0f);
+		rg_vec3 point = rg_v3((float)(i % 20) * 1.4f - 14.0f, 0.0f,
+				      (float)(i / 20) * 1.6f - 8.0f);
 
 		RG_CHECK(rg_alien_population_spawn(inline_population, (uint8_t)species, point) !=
 			 RG_ALIEN_NO_INDEX);
@@ -322,7 +324,7 @@ RG_TEST(test_alien_tick_is_deterministic_across_workers)
 		}
 	}
 	RG_CHECK_INT(mismatches, 0);
-	RG_CHECK(alive >= 20u);
+	RG_CHECK(alive >= 150u);
 	RG_CHECK_INT(rg_alien_population_stats(inline_population)->ticks, 420);
 
 	rg_job_system_destroy(jobs);
