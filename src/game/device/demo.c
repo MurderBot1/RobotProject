@@ -49,10 +49,6 @@ typedef struct {
 struct rg_game {
 	void *window;
 	rg_game_config config;
-	/* The squad-map inset, in pixels, as submitted this frame: the overlay draws its
-	   panel and border over exactly this rectangle. */
-	float map_x, map_y, map_w, map_h;
-	bool map_shown;
 
 	rg_gfx *gfx;
 	rg_audio *audio;
@@ -317,6 +313,17 @@ void rg_demo_scene_aim(rg_gfx_frame *frame, rg_vec3 eye, rg_vec3 look, float fov
 	scene_aim_view(frame, ground_eye, ground_look, fov_deg);
 }
 
+/* The same aim, with eye and look given as absolute world points. A camera framed
+   on something that is itself positioned in the world needs this: the terrain-
+   relative form would add the ground height to a height that already includes it. */
+void rg_demo_scene_aim_world(rg_gfx_frame *frame, rg_vec3 eye, rg_vec3 look, float fov_deg)
+{
+	if (!frame || !g_demo) {
+		return;
+	}
+	scene_aim_view(frame, eye, look, fov_deg);
+}
+
 void rg_demo_scene_aim_ridge(rg_gfx_frame *frame, float x, float z, float radius,
 			     float eye_height, float azimuth_deg, float pitch_deg, float fov_deg)
 {
@@ -355,12 +362,6 @@ bool rg_demo_scene_add_map(rg_gfx_frame *frame)
 	if (!rg_views_to_gfx(views, g_demo->view_map, width, height, &frame->views[frame->view_count])) {
 		return false;
 	}
-	frame->views[frame->view_count].backdrop = rg_v4(0.015f, 0.020f, 0.026f, 1.0f);
-	g_demo->map_x = frame->views[frame->view_count].x;
-	g_demo->map_y = frame->views[frame->view_count].y;
-	g_demo->map_w = frame->views[frame->view_count].width;
-	g_demo->map_h = frame->views[frame->view_count].height;
-	g_demo->map_shown = true;
 	frame->view_count++;
 	return true;
 }
@@ -718,7 +719,7 @@ static void spawn_scenery(rg_game *game)
    space and rebuilt from state, so the showcase is nine entities - one per material
    slot - sharing one transform. Static buffers: the mesh is a few tens of thousands
    of vertices and this runs once at scene build. */
-#define DEMO_DRONE_HEIGHT 3.0f
+#define DEMO_DRONE_HEIGHT 14.0f
 
 typedef struct {
 	bool ready;
@@ -726,6 +727,7 @@ typedef struct {
 	rg_drone drone;
 	rg_mesh meshes[RG_DRONE_MATERIAL_COUNT];
 	rg_material materials[RG_DRONE_MATERIAL_COUNT];
+	rg_entity entities[RG_DRONE_MATERIAL_COUNT];
 } rg_drone_showcase;
 
 static rg_drone_showcase g_drone;
@@ -798,6 +800,17 @@ static void drone_material(rg_game *game, rg_arena *arena, uint32_t slot,
 	g_drone.materials[slot] = rg_gfx_material_create(game->gfx, &desc);
 }
 
+/* Clear of the anchor props and the material fixture the demo keeps around the
+   world origin, so the airframe is judged against open terrain. */
+#define DEMO_DRONE_ORIGIN_X 42.0f
+
+static rg_vec3 g_drone_origin;
+
+rg_vec3 rg_demo_drone_origin(void)
+{
+	return g_drone_origin;
+}
+
 static void spawn_drone_showcase(rg_game *game)
 {
 	rg_drone_config config = rg_drone_config_default();
@@ -807,7 +820,9 @@ static void spawn_drone_showcase(rg_game *game)
 	/* A scene reset clears the world, so the airframe is respawned per reset. Only the
 	   generated materials are kept: nine 512-square sets are too expensive to rebuild
 	   for every scene. */
-	origin = rg_v3(0.0f, terrain_at(game, 0.0f, 0.0f) + DEMO_DRONE_HEIGHT, 0.0f);
+	origin = rg_v3(DEMO_DRONE_ORIGIN_X, terrain_at(game, DEMO_DRONE_ORIGIN_X, 0.0f) + DEMO_DRONE_HEIGHT,
+		       0.0f);
+	g_drone_origin = origin;
 	rg_drone_init(&g_drone.drone, &config, origin, 0.55f);
 	rg_drone_set_modules(&g_drone.drone, RG_DRONE_MODULE_SCANNER | RG_DRONE_MODULE_TURRET);
 	for (slot = 0; slot < RG_DRONE_ROTOR_COUNT; ++slot) {
@@ -821,9 +836,9 @@ static void spawn_drone_showcase(rg_game *game)
 		rg_diag_log("demo: drone mesh did not fit its buffers");
 		return;
 	}
-	rg_diag_log("demo: drone mesh %u triangles, %u vertices, origin y=%f, terrain y=%f",
-		    g_drone_mesh.triangles, g_drone_mesh.vertex_count, origin.y,
-		    terrain_at(game, 0.0f, 0.0f));
+	rg_diag_log("demo: drone mesh %u triangles, %u vertices, origin=(%f %f %f), terrain y=%f",
+		    g_drone_mesh.triangles, g_drone_mesh.vertex_count, origin.x, origin.y,
+		    origin.z, terrain_at(game, DEMO_DRONE_ORIGIN_X, 0.0f));
 
 	/* Materials, judged in the real renderer: a warm gunmetal shell so the blue sky
 	   does not turn the airframe pale blue, one saturated accent that is paint rather
@@ -893,12 +908,43 @@ static void spawn_drone_showcase(rg_game *game)
 		renderable->mesh = g_drone.meshes[slot];
 		renderable->material = g_drone.materials[slot];
 		renderable->visible = 1;
+		g_drone.entities[slot] = entity;
 	}
 
 	/* The demo composes world transforms once, at the end of spawn_scenery; the
 	   airframe is spawned later than that, so it composes its own. */
 	rg_scene_flush_destroys(game->scene);
 	rg_scene_update_hierarchy(game->scene);
+
+	{
+		uint32_t i;
+
+		for (i = 0; i < RG_DRONE_MATERIAL_COUNT; ++i) {
+			const rg_drone_mesh_slot *part = &g_drone_mesh.slots[i];
+
+			{
+				rg_vec3 lo = rg_v3(1e30f, 1e30f, 1e30f);
+				rg_vec3 hi = rg_v3(-1e30f, -1e30f, -1e30f);
+				uint32_t v;
+
+				for (v = 0; v < part->vertex_count; ++v) {
+					rg_vec3 q = g_drone_vertices[part->first_vertex + v].position;
+
+					lo.x = q.x < lo.x ? q.x : lo.x;
+					lo.y = q.y < lo.y ? q.y : lo.y;
+					lo.z = q.z < lo.z ? q.z : lo.z;
+					hi.x = q.x > hi.x ? q.x : hi.x;
+					hi.y = q.y > hi.y ? q.y : hi.y;
+					hi.z = q.z > hi.z ? q.z : hi.z;
+				}
+				rg_diag_log("demo: drone slot %u verts=%u mesh=%llu material=%llu aabb lo=(%f %f %f) hi=(%f %f %f)",
+					    i, part->vertex_count,
+					    (unsigned long long)g_drone.meshes[i],
+					    (unsigned long long)g_drone.materials[i], lo.x, lo.y, lo.z,
+					    hi.x, hi.y, hi.z);
+			}
+		}
+	}
 
 	g_drone.ready = true;
 }
@@ -1343,24 +1389,25 @@ static void base_frame_params(rg_gfx_frame_params *params)
 
 /* A scene switch has to remove what the outgoing scene spawned. Ownership is
    recorded once, before the very first scene reset: whatever the demo owns by then
-   - the player, the scenery, the rocks, the lights - is the baseline, and anything
+   — the player, the scenery, the rocks, the lights — is the baseline, and anything
    appearing in the world after that came from a scene. Sweeping against a snapshot
    cannot delete the demo's own entities, and nothing has to guess which helper
-   spawned what, so a helper shared between two scenes still behaves. */
+   spawned what, so a helper shared by two scenes still behaves. */
 #define DEMO_BASELINE_CAPACITY 512u
 
 static rg_entity g_demo_baseline[DEMO_BASELINE_CAPACITY];
 static uint32_t g_demo_baseline_count;
 static bool g_demo_baseline_taken;
 
-static void demo_scene_stores(rg_game *game, rg_component_type *out, uint32_t *count)
+static const rg_component_type *demo_scene_stores(rg_game *game, rg_component_type *out, uint32_t *count)
 {
 	out[0] = rg_scene_renderable_type(game->scene);
 	out[1] = rg_scene_identity_type(game->scene);
 	out[2] = rg_scene_light_type(game->scene);
 	out[3] = rg_scene_camera_type(game->scene);
 	out[4] = rg_scene_motion_type(game->scene);
-	*count = 5u;
+	*count = 5;
+	return out;
 }
 
 static bool demo_entity_is_baseline(rg_entity entity)
@@ -1389,7 +1436,6 @@ static void demo_record_baseline(rg_game *game)
 
 		for (i = 0; i < view.count; i++) {
 			rg_entity entity = view.entities[i];
-
 			if (g_demo_baseline_count < DEMO_BASELINE_CAPACITY &&
 			    !demo_entity_is_baseline(entity)) {
 				g_demo_baseline[g_demo_baseline_count++] = entity;
@@ -1569,22 +1615,6 @@ static void demo_draw_overlay(rg_game *game, double average_fps)
 		    (unsigned long long)assets.cache_hits);
 	rg_gfx_text(game->gfx, 14.0f, y, 1.5f, dim, line);
 
-	if (game->map_shown) {
-		/* A viewport of the same world is opaque, so a panel behind it would never be
-		 * seen: the inset is framed the way a HUD frames one — a scrim over it to
-		 * drop the sand below the readout's brightness, and a hairline border that
-		 * gives it an edge. Both are drawn here, over the map, in this order. */
-		rg_vec4 scrim = { 0.0f, 0.0f, 0.0f, 0.34f };
-		rg_vec4 edge = { 0.62f, 0.74f, 0.86f, 0.55f };
-
-		rg_gfx_rect(game->gfx, game->map_x, game->map_y, game->map_w, game->map_h, scrim);
-		rg_gfx_rect(game->gfx, game->map_x, game->map_y, game->map_w, 1.0f, edge);
-		rg_gfx_rect(game->gfx, game->map_x, game->map_y + game->map_h - 1.0f, game->map_w,
-			    1.0f, edge);
-		rg_gfx_rect(game->gfx, game->map_x, game->map_y, 1.0f, game->map_h, edge);
-		rg_gfx_rect(game->gfx, game->map_x + game->map_w - 1.0f, game->map_y, 1.0f,
-			    game->map_h, edge);
-	}
 	if (rg_views_enabled(game->views, game->view_map)) {
 		rg_gfx_rect(game->gfx, 14.0f, (float)rg_gfx_height(game->gfx) - 34.0f, 120.0f, 20.0f,
 			    (rg_vec4){ 0.0f, 0.0f, 0.0f, 0.35f });
@@ -1677,7 +1707,23 @@ static bool demo_render_frame(rg_game *game, double frame_seconds)
 	   begun: it owns the camera, the sky and the fog, and may append the squad map
 	   as a second view. Only a capture hands the camera to the scene; an
 	   interactive run keeps the camera the player is driving. */
-	rg_demo_apply_scene_frame(&frame, game->scene_desc, game->capture_mode);
+	{
+		bool applied = rg_demo_apply_scene_frame(&frame, game->scene_desc,
+							 game->capture_mode);
+
+		if (game->capture_mode) {
+			rg_diag_log("demo: apply probe scene='%s' applied=%d cam=(%f %f %f) fov=%f",
+				    game->scene_desc ? game->scene_desc->name : "?", applied ? 1 : 0,
+				    frame.views[0].position.x, frame.views[0].position.y,
+				    frame.views[0].position.z, frame.views[0].fov_y);
+		}
+	}
+	if (game->capture_mode) {
+		rg_diag_log("demo: frame probe scene='%s' hook=%d views=%u",
+			    game->scene_desc ? game->scene_desc->name : "?",
+			    (game->scene_desc && game->scene_desc->frame) ? 1 : 0,
+			    frame.view_count);
+	}
 
 	rg_gfx_frame_begin(game->gfx, &frame);
 
@@ -1691,7 +1737,6 @@ static bool demo_render_frame(rg_game *game, double frame_seconds)
 		game->scene_desc->draw(game->gfx, &frame.params);
 	}
 
-	game->map_shown = false;
 	rg_game_frame_rate(game, &average_fps, NULL);
 	/* A capture is a frame someone judges on its own, so it carries no debug
 	 * overlay: fps, draw counts and the asset line are for the live window. */
@@ -1839,6 +1884,19 @@ bool rg_game_frame(rg_game *game, rg_input *input, double frame_seconds)
 		game->capture_wait--;
 		if (game->capture_wait == CAPTURE_SETTLE_FRAMES) {
 			char path[512];
+
+			{
+				const rg_transform_component *t = rg_scene_get_const(
+					game->scene, g_drone.entities[0], game->type_transform);
+
+				rg_diag_log("demo: capture probe renderables=%u live=%u drone=(%f %f %f) hull=(%f %f %f)",
+					    rg_scene_count(game->scene, game->type_renderable),
+					    rg_scene_live_count(game->scene), g_drone_origin.x,
+					    g_drone_origin.y, g_drone_origin.z,
+					    t ? t->world.position.x : -999.0f,
+					    t ? t->world.position.y : -999.0f,
+					    t ? t->world.position.z : -999.0f);
+			}
 
 			if (game->config.capture_file) {
 				snprintf(path, sizeof path, "%s", game->config.capture_file);
