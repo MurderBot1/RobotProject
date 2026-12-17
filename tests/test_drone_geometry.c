@@ -6,6 +6,10 @@
 
 #include "drone/rg_drone.h"
 
+/* Nothing on a rotor may sit further out than the swept disc the geometry builder
+   uses for its bounds, or the parts and the cull record disagree. */
+#define RG_DRONE_BLADE_REACH_LIMIT 0.20f
+
 #define RG_NEAR(a, b) RG_CHECK(fabsf((a) - (b)) < 1e-4f)
 
 static void make_drone(rg_drone *drone, rg_drone_module_mask modules)
@@ -231,27 +235,31 @@ RG_TEST(test_drone_geometry_reports_hardpoints)
 	/* A lens quad rings the mount, 0.028 m out: half the pod plus half the disc. */
 	RG_NEAR(rg_v3_distance(with_both.camera_lens[0], rg_drone_camera_mount[0]), 0.028f);
 
-	/* Two blades per hub, each tagged with its own rotor so the renderer can spin
-	   it, and no other part claims a rotor. */
+	/* Every rotor-tagged part belongs to its own hub: same material, above the motor
+	   bell, and inside the blade disc so the renderer's spin turns it about the hub
+	   axis without flinging it away from the rotor. A blade is three pieces now - an
+	   inboard section, a tapered outboard one and the root shank - and there are two
+	   blades per hub, so six parts per rotor and none of them elsewhere. */
 	for (index = 0; index < RG_DRONE_ROTOR_COUNT; ++index) {
 		int blades = 0;
 		int part;
 
 		for (part = 0; part < with_both.count; ++part) {
-			if ((int)with_both.parts[part].rotor == index) {
-				blades++;
-				RG_CHECK_INT(with_both.parts[part].material, RG_DRONE_MATERIAL_ROTOR);
-				/* The blade plane rides on the motor bell, directly above the hub,
-				   so the renderer's spin turns it about the hub axis. */
-				RG_NEAR(with_both.parts[part].transform.position.x,
-					with_both.rotor_hubs[index].x);
-				RG_NEAR(with_both.parts[part].transform.position.z,
-					with_both.rotor_hubs[index].z);
-				RG_CHECK(with_both.parts[part].transform.position.y >
-					 with_both.rotor_hubs[index].y);
+			const rg_drone_part *blade = &with_both.parts[part];
+			rg_vec3 offset;
+
+			if ((int)blade->rotor != index) {
+				continue;
 			}
+			blades++;
+			RG_CHECK_INT(blade->material, RG_DRONE_MATERIAL_ROTOR);
+
+			offset = rg_v3_sub(blade->transform.position, with_both.rotor_hubs[index]);
+			RG_CHECK(offset.y > 0.0f);
+			RG_CHECK(sqrtf(offset.x * offset.x + offset.z * offset.z) <
+				 RG_DRONE_BLADE_REACH_LIMIT);
 		}
-		RG_CHECK_INT(blades, 2);
+		RG_CHECK_INT(blades, 6);
 	}
 	for (index = 0; index < with_both.count; ++index) {
 		int rotor = (int)with_both.parts[index].rotor;

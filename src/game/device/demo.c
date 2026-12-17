@@ -12,6 +12,8 @@
 #include "rg_job.h"
 #include "rg_math.h"
 #include "rg_noise.h"
+#include "rg_drone.h"
+#include "rg_drone_mesh.h"
 #include "rg_phys.h"
 #include "rg_scene.h"
 #include "rg_view.h"
@@ -274,6 +276,20 @@ static const rg_shot shots[] = {
 	  { 0.09f, 0.15f, 0.36f }, { 0.60f, 0.36f, 0.44f }, { 0.16f, 0.14f, 0.14f }, 2.1f, 3.0f, 0.42f,
 	  1.75f, 20.0f, 110.0f, 2.2f, true, true, false, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, 0.0f,
 	  210.0f, -7.0f },
+	/* Drone close-ups: the airframe hovering at DEMO_DRONE_HEIGHT with both modules
+	   fitted, camera anchored a couple of metres away, fog off. */
+	{ "drone-three-quarter", 42.0f, 205.0f, { 1.0f, 0.95f, 0.88f }, 2.4f,
+	  { 0.16f, 0.32f, 0.62f }, { 0.74f, 0.82f, 0.92f }, { 0.30f, 0.27f, 0.24f }, 1.0f, 2.0f, 0.25f,
+	  1.15f, 0.0f, 0.0f, 6.0f, false, false, true, { 1.35f, 6.15f, 2.05f },
+	  { 0.0f, 3.0f, 0.0f }, 0.0f, -1.0f, 0.0f },
+	{ "drone-underside", 34.0f, 150.0f, { 1.0f, 0.93f, 0.86f }, 2.1f,
+	  { 0.15f, 0.30f, 0.60f }, { 0.72f, 0.80f, 0.90f }, { 0.30f, 0.27f, 0.24f }, 1.0f, 2.0f, 0.25f,
+	  1.10f, 0.0f, 0.0f, 6.0f, false, false, true, { 1.05f, 4.85f, 1.55f },
+	  { 0.0f, 3.15f, 0.0f }, 0.0f, -1.0f, 0.0f },
+	{ "drone-modules", 48.0f, 230.0f, { 1.0f, 0.96f, 0.90f }, 2.6f,
+	  { 0.16f, 0.32f, 0.62f }, { 0.74f, 0.82f, 0.92f }, { 0.30f, 0.27f, 0.24f }, 1.0f, 2.0f, 0.25f,
+	  1.20f, 0.0f, 0.0f, 6.0f, false, false, true, { 0.62f, 4.30f, 0.80f },
+	  { 0.0f, 3.05f, 0.0f }, 0.0f, -1.0f, 0.0f },
 };
 
 static void request_textures(rg_game *game)
@@ -470,6 +486,140 @@ static void spawn_scenery(rg_game *game)
 
 	rg_scene_flush_destroys(game->scene);
 	rg_scene_update_hierarchy(game->scene);
+}
+
+/* --- drone showcase --- */
+
+/* The drone module's airframe, drawn by the real renderer. Its geometry is body
+   space and rebuilt from state, so the showcase is nine entities - one per material
+   slot - sharing one transform. Static buffers: the mesh is a few tens of thousands
+   of vertices and this runs once at scene build. */
+#define DEMO_DRONE_HEIGHT 3.0f
+
+typedef struct {
+	bool ready;
+	rg_drone drone;
+	rg_mesh meshes[RG_DRONE_MATERIAL_COUNT];
+	rg_material materials[RG_DRONE_MATERIAL_COUNT];
+} rg_drone_showcase;
+
+static rg_drone_showcase g_drone;
+static rg_vertex g_drone_vertices[RG_DRONE_MESH_MAX_VERTICES];
+static uint32_t g_drone_indices[RG_DRONE_MESH_MAX_INDICES];
+static rg_drone_mesh g_drone_mesh;
+
+static void drone_material(rg_game *game, uint32_t slot, rg_vec4 tint, float roughness,
+			   float metallic, float emissive)
+{
+	rg_material_desc desc;
+
+	memset(&desc, 0, sizeof desc);
+	desc.shader = RG_SHADER_STANDARD;
+	desc.albedo = RG_TEXTURE_NONE;
+	desc.normal = RG_TEXTURE_NONE;
+	desc.orm = game->tex_orm;
+	desc.albedo_tint = tint;
+	desc.uv_scale = rg_v2(1.0f, 1.0f);
+	desc.roughness = roughness;
+	desc.metallic = metallic;
+	desc.normal_strength = 1.0f;
+	desc.emissive = emissive;
+	desc.opacity = 1.0f;
+	desc.casts_shadow = 1;
+	desc.receives_shadow = 1;
+	desc.debug_name = "drone_slot";
+	g_drone.materials[slot] = rg_gfx_material_create(game->gfx, &desc);
+}
+
+static void spawn_drone_showcase(rg_game *game)
+{
+	rg_drone_config config = rg_drone_config_default();
+	rg_vec3 origin;
+	uint32_t slot;
+
+	if (g_drone.ready) {
+		return;
+	}
+
+	origin = rg_v3(0.0f, terrain_at(game, 0.0f, 0.0f) + DEMO_DRONE_HEIGHT, 0.0f);
+	rg_drone_init(&g_drone.drone, &config, origin, 0.55f);
+	rg_drone_set_modules(&g_drone.drone, RG_DRONE_MODULE_SCANNER | RG_DRONE_MODULE_TURRET);
+	for (slot = 0; slot < RG_DRONE_ROTOR_COUNT; ++slot) {
+		g_drone.drone.state.rotor[slot] = 0.55f;
+		g_drone.drone.state.rotor_angle[slot] = 0.4f * (float)slot + 0.7f;
+	}
+
+	if (!rg_drone_mesh_build(&g_drone.drone, &g_drone_mesh, g_drone_vertices,
+				 RG_DRONE_MESH_MAX_VERTICES, g_drone_indices,
+				 RG_DRONE_MESH_MAX_INDICES)) {
+		rg_diag_log("demo: drone mesh did not fit its buffers");
+		return;
+	}
+	rg_diag_log("demo: drone mesh %u triangles, %u vertices, origin y=%f, terrain y=%f",
+		    g_drone_mesh.triangles, g_drone_mesh.vertex_count, origin.y,
+		    terrain_at(game, 0.0f, 0.0f));
+
+	/* Materials, judged in the real renderer: a warm gunmetal shell so the blue sky
+	   does not turn the airframe pale blue, one saturated accent that is paint rather
+	   than plastic, bare alloy for the machined parts and near-black for the weapon. */
+	drone_material(game, RG_DRONE_MATERIAL_HULL, rg_v4(0.235f, 0.225f, 0.205f, 1.0f), 0.58f, 0.0f,
+		       0.0f);
+	drone_material(game, RG_DRONE_MATERIAL_PAINT, rg_v4(0.50f, 0.175f, 0.02f, 1.0f), 0.50f, 0.0f,
+		       0.0f);
+	drone_material(game, RG_DRONE_MATERIAL_ARM, rg_v4(0.115f, 0.115f, 0.11f, 1.0f), 0.46f, 0.25f,
+		       0.0f);
+	drone_material(game, RG_DRONE_MATERIAL_ALLOY, rg_v4(0.58f, 0.59f, 0.60f, 1.0f), 0.26f, 1.0f,
+		       0.0f);
+	drone_material(game, RG_DRONE_MATERIAL_ROTOR, rg_v4(0.045f, 0.045f, 0.05f, 1.0f), 0.50f, 0.15f,
+		       0.0f);
+	drone_material(game, RG_DRONE_MATERIAL_LENS, rg_v4(0.012f, 0.03f, 0.05f, 1.0f), 0.04f, 0.75f,
+		       0.0f);
+	drone_material(game, RG_DRONE_MATERIAL_TURRET, rg_v4(0.075f, 0.075f, 0.075f, 1.0f), 0.44f, 0.30f,
+		       0.0f);
+	drone_material(game, RG_DRONE_MATERIAL_RUBBER, rg_v4(0.03f, 0.03f, 0.032f, 1.0f), 0.90f, 0.0f,
+		       0.0f);
+	drone_material(game, RG_DRONE_MATERIAL_GLOW, rg_v4(1.0f, 0.30f, 0.04f, 1.0f), 0.35f, 0.0f,
+		       8.0f);
+
+	for (slot = 0; slot < RG_DRONE_MATERIAL_COUNT; ++slot) {
+		const rg_drone_mesh_slot *part = &g_drone_mesh.slots[slot];
+		rg_entity entity;
+		rg_transform_component *transform;
+		rg_renderable_component *renderable;
+
+		if (part->vertex_count == 0u || part->index_count == 0u) {
+			g_drone.meshes[slot] = RG_MESH_NONE;
+			continue;
+		}
+
+		g_drone.meshes[slot] = rg_gfx_mesh_create(
+			game->gfx, &g_drone_vertices[part->first_vertex], part->vertex_count,
+			&g_drone_indices[part->first_index], part->index_count,
+			&g_drone_mesh.bounds);
+
+		entity = rg_scene_spawn(game->scene);
+		transform = rg_scene_add(game->scene, entity, game->type_transform);
+		renderable = rg_scene_add(game->scene, entity, game->type_renderable);
+		if (!transform || !renderable) {
+			rg_scene_destroy_deferred(game->scene, entity);
+			continue;
+		}
+		transform->local.position = origin;
+		transform->local.rotation = rg_quat_identity();
+		transform->local.scale = rg_v3(1.0f, 1.0f, 1.0f);
+		transform->parent = RG_ENTITY_NONE;
+		transform->dirty = 1;
+		renderable->mesh = g_drone.meshes[slot];
+		renderable->material = g_drone.materials[slot];
+		renderable->visible = 1;
+	}
+
+	/* The demo composes world transforms once, at the end of spawn_scenery; the
+	   airframe is spawned later than that, so it composes its own. */
+	rg_scene_flush_destroys(game->scene);
+	rg_scene_update_hierarchy(game->scene);
+
+	g_drone.ready = true;
 }
 
 static void build_materials(rg_game *game)
@@ -1144,6 +1294,12 @@ bool rg_game_frame(rg_game *game, rg_input *input, double frame_seconds)
 {
 	game->input = input;
 
+	/* The airframe needs its own meshes and one generated ORM texture and nothing
+	   else, so it does not wait for the whole scenery set to finish uploading. */
+	if (game->materials_ready) {
+		spawn_drone_showcase(game);
+	}
+
 	if (game->capture_mode) {
 		uint32_t shot_count = (uint32_t)(sizeof shots / sizeof shots[0]);
 		uint32_t shot_index = game->capture_index;
@@ -1173,7 +1329,14 @@ bool rg_game_frame(rg_game *game, rg_input *input, double frame_seconds)
 					}
 				}
 			}
-			if (ready || game->capture_preroll > 3000) {
+			if (ready || game->capture_preroll > 60000) {
+				if (!ready) {
+					rg_assets_stats pending_stats =
+						rg_assets_get_stats(game->assets);
+
+					rg_diag_log("demo: capture shot with %u assets still pending",
+						    pending_stats.pending);
+				}
 				game->capture_ready = true;
 				rg_diag_log("demo: capture scene ready after %u frames",
 					    game->capture_preroll);
