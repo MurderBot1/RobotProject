@@ -3,6 +3,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "rg_view.h"
 #include "rg_planet.h"
 #include "rg_planet_material.h"
 #include "rg_rover_body.h"
@@ -46,11 +47,15 @@ typedef struct {
 	rg_mesh chassis;
 	rg_mesh chassis_metal;
 	rg_mesh chassis_lamp;
+	rg_mesh chassis_trim;
+	rg_mesh wheel_paint;
 	rg_mesh wheel_tyre;
 	rg_mesh wheel_metal;
 	rg_material hull;
 	rg_material metal;
 	rg_material lamp;
+	rg_material trim;
+	rg_material rim;
 	rg_material tyre;
 	rg_vec3 position;
 	rg_quat rotation;
@@ -263,10 +268,15 @@ static bool build_ground(rg_gfx *gfx, const rg_vec3 standing)
 		return false;
 	}
 
-	base_x = (int32_t)floorf(standing.x / (RG_PLANET_BASE_CHUNK_SIZE * 2.0f)) -
-		 (int32_t)ROVER_TILES / 2;
-	base_z = (int32_t)floorf(standing.z / (RG_PLANET_BASE_CHUNK_SIZE * 2.0f)) -
-		 (int32_t)ROVER_TILES / 2;
+	{
+		/* Chunk ids are in units of that level's own cell, so the grid has to be
+		   divided by the level's size and not the base size. */
+		const float cell = (float)RG_PLANET_BASE_CHUNK_SIZE /
+				   (float)(1u << ROVER_CHUNK_LEVEL);
+
+		base_x = (int32_t)floorf(standing.x / cell) - (int32_t)ROVER_TILES / 2;
+		base_z = (int32_t)floorf(standing.z / cell) - (int32_t)ROVER_TILES / 2;
+	}
 
 	for (tz = 0; tz < ROVER_TILES; tz++) {
 		for (tx = 0; tx < ROVER_TILES; tx++) {
@@ -326,8 +336,8 @@ static bool build_ground(rg_gfx *gfx, const rg_vec3 standing)
 
 static void build_rover_assets(rg_gfx *gfx)
 {
-	const uint32_t painted = RG_ROVER_MAT_BIT(RG_ROVER_MAT_HULL) | RG_ROVER_MAT_BIT(RG_ROVER_MAT_PANEL) |
-				 RG_ROVER_MAT_BIT(RG_ROVER_MAT_TRIM);
+	const uint32_t painted = RG_ROVER_MAT_BIT(RG_ROVER_MAT_HULL) | RG_ROVER_MAT_BIT(RG_ROVER_MAT_PANEL);
+	const uint32_t trim = RG_ROVER_MAT_BIT(RG_ROVER_MAT_TRIM);
 	const uint32_t lit = RG_ROVER_MAT_BIT(RG_ROVER_MAT_EMISSIVE) | RG_ROVER_MAT_BIT(RG_ROVER_MAT_GLASS);
 	const uint32_t metal = RG_ROVER_MAT_BIT(RG_ROVER_MAT_ACTUATOR);
 	const uint32_t rubber = RG_ROVER_MAT_BIT(RG_ROVER_MAT_TYRE);
@@ -338,8 +348,10 @@ static void build_rover_assets(rg_gfx *gfx)
 	g_rover.chassis = compose_node(gfx, &body, RG_ROVER_NODE_CHASSIS, painted);
 	g_rover.chassis_metal = compose_node(gfx, &body, RG_ROVER_NODE_CHASSIS, metal);
 	g_rover.chassis_lamp = compose_node(gfx, &body, RG_ROVER_NODE_CHASSIS, lit);
+	g_rover.chassis_trim = compose_node(gfx, &body, RG_ROVER_NODE_CHASSIS, trim);
 	g_rover.wheel_tyre = compose_node(gfx, &body, RG_ROVER_NODE_WHEEL_FRONT_LEFT, rubber);
-	g_rover.wheel_metal = compose_node(gfx, &body, RG_ROVER_NODE_WHEEL_FRONT_LEFT, metal | painted);
+	g_rover.wheel_metal = compose_node(gfx, &body, RG_ROVER_NODE_WHEEL_FRONT_LEFT, metal);
+	g_rover.wheel_paint = compose_node(gfx, &body, RG_ROVER_NODE_WHEEL_FRONT_LEFT, painted);
 
 	g_rover.hull_albedo = generate_texture(
 		gfx, RG_TEXGEN_RUST, 4711u, 5.0f, rg_v3(0.44f, 0.36f, 0.22f), rg_v3(0.62f, 0.52f, 0.34f),
@@ -359,10 +371,10 @@ static void build_rover_assets(rg_gfx *gfx)
 	desc.albedo = g_rover.hull_albedo;
 	desc.normal = g_rover.hull_normal;
 	desc.orm = g_rover.hull_orm;
-	desc.albedo_tint = rg_v4(0.72f, 0.66f, 0.56f, 1.0f);
+	desc.albedo_tint = rg_v4(0.84f, 0.80f, 0.70f, 1.0f);
 	desc.uv_scale = rg_v2(2.5f, 2.5f);
-	desc.roughness = 0.62f;
-	desc.metallic = 0.12f;
+	desc.roughness = 0.55f;
+	desc.metallic = 0.15f;
 	desc.normal_strength = 1.0f;
 	desc.opacity = 1.0f;
 	desc.casts_shadow = 1;
@@ -378,8 +390,34 @@ static void build_rover_assets(rg_gfx *gfx)
 	desc.roughness = 0.50f;
 	desc.metallic = 0.55f;
 	desc.normal_strength = 0.0f;
+	desc.casts_shadow = 1;
+	desc.receives_shadow = 1;
 	desc.debug_name = "rover-metal";
 	g_rover.metal = rg_gfx_material_create(gfx, &desc);
+
+	/* Trim, hubs and rims: dark anodised metal, so they read as detail against the
+	   painted hull instead of matching it. */
+	desc.albedo = rg_gfx_texture_white(gfx);
+	desc.normal = rg_gfx_texture_flat_normal(gfx);
+	desc.orm = rg_gfx_texture_white(gfx);
+	desc.shader = RG_SHADER_STANDARD;
+	desc.albedo_tint = rg_v4(0.10f, 0.10f, 0.11f, 1.0f);
+	desc.uv_scale = rg_v2(1.0f, 1.0f);
+	desc.roughness = 0.55f;
+	desc.metallic = 0.10f;
+	desc.normal_strength = 0.0f;
+	desc.casts_shadow = 1;
+	desc.receives_shadow = 1;
+	desc.debug_name = "rover-trim";
+	g_rover.trim = rg_gfx_material_create(gfx, &desc);
+
+	desc.albedo_tint = rg_v4(0.22f, 0.22f, 0.23f, 1.0f);
+	desc.roughness = 0.50f;
+	desc.metallic = 0.20f;
+	desc.casts_shadow = 1;
+	desc.receives_shadow = 1;
+	desc.debug_name = "rover-rim";
+	g_rover.rim = rg_gfx_material_create(gfx, &desc);
 
 	desc.shader = RG_SHADER_UNLIT;
 	desc.albedo_tint = rg_v4(1.0f, 0.93f, 0.74f, 1.0f);
@@ -397,6 +435,8 @@ static void build_rover_assets(rg_gfx *gfx)
 	desc.metallic = 0.0f;
 	desc.normal_strength = 1.2f;
 	desc.emissive = 0.0f;
+	desc.casts_shadow = 1;
+	desc.receives_shadow = 1;
 	desc.debug_name = "rover-tyre";
 	g_rover.tyre = rg_gfx_material_create(gfx, &desc);
 }
@@ -461,9 +501,11 @@ static void rover_draw(rg_gfx *gfx, const rg_gfx_frame_params *params)
 	rg_gfx_draw(gfx, 0, g_rover.chassis, g_rover.hull, g_rover.chassis_xform);
 	rg_gfx_draw(gfx, 0, g_rover.chassis_metal, g_rover.metal, g_rover.chassis_xform);
 	rg_gfx_draw(gfx, 0, g_rover.chassis_lamp, g_rover.lamp, g_rover.chassis_xform);
+	rg_gfx_draw(gfx, 0, g_rover.chassis_trim, g_rover.trim, g_rover.chassis_xform);
 	for (int i = 0; i < 6; ++i) {
 		rg_gfx_draw(gfx, 0, g_rover.wheel_tyre, g_rover.tyre, g_rover.wheel_xform[i]);
 		rg_gfx_draw(gfx, 0, g_rover.wheel_metal, g_rover.metal, g_rover.wheel_xform[i]);
+		rg_gfx_draw(gfx, 0, g_rover.wheel_paint, g_rover.rim, g_rover.wheel_xform[i]);
 	}
 }
 
@@ -482,7 +524,34 @@ static void rover_aim(rg_gfx_frame *frame, float side, float distance, float hei
 	eye = rg_v3(g_rover.position.x + side, 0.0f, g_rover.position.z - distance);
 	eye.y = rg_planet_height(&g_rover.def, eye.x, eye.z) + height;
 	look = rg_v3(g_rover.position.x, g_rover.position.y + look_up, g_rover.position.z);
-	rg_demo_scene_aim(frame, eye, look, fov_deg);
+	{
+		rg_gfx_view *view = &frame->views[0];
+		rg_vec3 direction = rg_v3_sub(look, eye);
+		float horizontal = sqrtf(direction.x * direction.x + direction.z * direction.z);
+		float fov_y = fov_deg * RG_DEG_TO_RAD;
+		float aspect = view->height > 0.0f ? view->width / view->height : 16.0f / 9.0f;
+		rg_camera camera;
+
+
+		memset(&camera, 0, sizeof(camera));
+		camera.position = eye;
+		camera.rotation = rg_quat_yaw_pitch_roll(
+			atan2f(-direction.x, -direction.z),
+			atan2f(direction.y, horizontal > 1.0e-5f ? horizontal : 1.0e-5f), 0.0f);
+		camera.fov_y = fov_y;
+		camera.z_near = 0.15f;
+		camera.z_far = 3000.0f;
+		camera.kind = RG_VIEW_FIRST_PERSON;
+
+		view->view = rg_camera_view_matrix(&camera);
+		view->projection = rg_camera_projection_matrix(&camera, aspect);
+		view->view_projection = rg_mat4_mul(view->projection, view->view);
+		view->position = camera.position;
+		view->rotation = camera.rotation;
+		view->fov_y = fov_y;
+		view->z_near = camera.z_near;
+		view->z_far = camera.z_far;
+	}
 }
 
 static void rover_frame_hero(rg_gfx_frame *frame)
