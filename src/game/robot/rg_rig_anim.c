@@ -366,17 +366,17 @@ void rg_rig_fp_pose(const rg_rig *rig, const rg_rig_fp_state *state, const rg_ri
 	   floating near it. */
 	switch (in->weapon) {
 	case RG_WEAPON_ARC_L:
-		hand_r = rg_v3(0.24f, -0.22f, -0.34f);
-		hand_l = rg_v3(-0.02f, -0.16f, -0.52f);
+		hand_r = rg_v3(0.30f, -0.26f, -0.40f);
+		hand_l = rg_v3(-0.12f, -0.20f, -0.46f);
 		break;
 	case RG_WEAPON_CANNON_BACK:
-		hand_r = rg_v3(0.26f, -0.28f, -0.30f);
-		hand_l = rg_v3(-0.24f, -0.30f, -0.32f);
+		hand_r = rg_v3(0.30f, -0.30f, -0.34f);
+		hand_l = rg_v3(-0.26f, -0.32f, -0.34f);
 		break;
 	case RG_WEAPON_PULSE_R:
 	default:
-		hand_r = rg_v3(0.17f, -0.20f, -0.30f);
-		hand_l = rg_v3(-0.10f, -0.22f, -0.44f);
+		hand_r = rg_v3(0.24f, -0.24f, -0.38f);
+		hand_l = rg_v3(-0.16f, -0.22f, -0.42f);
 		break;
 	}
 

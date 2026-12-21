@@ -639,7 +639,7 @@ static void robot_fp_draw(rg_gfx *gfx, const rg_gfx_frame_params *params)
 		rg_transform presentation;
 
 		memset(&presentation, 0, sizeof presentation);
-		presentation.position = rg_v3(0.04f, -0.78f, 0.60f);
+		presentation.position = rg_v3(0.04f, -0.52f, 0.40f);
 		/* The presentation rig is authored with the body's forward, -Z, so a
 		 * camera that looks along +Z sees the inside of the arms without this
 		 * half turn. */
