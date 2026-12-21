@@ -39,6 +39,12 @@ bool rg_alien_maps_build(rg_gfx *gfx, const rg_alien_surface *surface, uint32_t 
  * caller can fall back to `rg_alien_maps_build`. */
 bool rg_alien_maps_build_hide(rg_gfx *gfx, const rg_alien_surface *surface, float tile_metres,
 			      uint32_t resolution, rg_alien_maps *out);
+
+/* A lens for the eye: the material library's glass family, which carries its own
+ * tight highlight and fine scratches. No tint of a hide can imitate that — the
+ * roughness band is what makes a lens read as wet. */
+bool rg_alien_maps_build_eye(rg_gfx *gfx, float tile_metres, uint32_t resolution,
+			     rg_alien_maps *out);
 void rg_alien_maps_destroy(rg_gfx *gfx, rg_alien_maps *maps);
 
 /* A faceted mineral surface for the demo's crystal props: deep body colour with
