@@ -387,6 +387,8 @@ typedef struct {
 	uint32_t vertex_count;
 	uint32_t index_count;
 	uint32_t ring;
+	bool eyes_only; /* counting pass for the eye submesh rather than the body */
+	bool skip_eyes; /* the body without the eyes, which are drawn with a lens */
 } mesh_builder;
 
 typedef struct {
@@ -615,6 +617,49 @@ static void emit_sphere(mesh_builder *builder, rg_vec3 centre, float radius, rg_
 	emit_tube(builder, sections, 7, false, false);
 }
 
+/* Both eyes, seated on the skull's own lofted brow section. Split out so the
+ * globes can be built as their own mesh and drawn with a lens material while the
+ * rest of the head keeps the hide. */
+static void emit_eyes(mesh_builder *builder, const rg_alien_genome *genome,
+		      const rg_alien_skeleton *skeleton, const mesh_section *brow)
+{
+	float radius = skeleton->joints[skeleton->head_joint].radius;
+	float eye_radius = radius * 0.22f;
+
+	for (uint32_t eye = 0; eye < genome->eyes; eye++) {
+		float lane = genome->eyes == 1
+				     ? 0.0f
+				     : ((float)eye / (float)(genome->eyes - 1)) * 2.0f - 1.0f;
+		float side = lane <= 0.0f ? -1.0f : 1.0f;
+		float height = 0.34f + fabsf(lane) * 0.10f;
+		float across = sqrtf(rg_clamp01(1.0f - height * height));
+		rg_vec3 centre = rg_v3_add(
+			brow->centre,
+			rg_v3_add(rg_v3_scale(brow->side, side * across * brow->rx * 0.96f),
+				  rg_v3_scale(brow->up, height * brow->ry * 0.96f)));
+
+		{
+			/* Set the eye into a socket: a raised rim on the brow and the
+			 * globe recessed inside it. A bare sphere on the skull reads as
+			 * a bead glued on, however well the surface is shaded. */
+			rg_vec3 outward = rg_v3_normalize(rg_v3_sub(centre, brow->centre));
+			rg_vec3 rim = rg_v3_sub(centre, rg_v3_scale(outward,
+								   eye_radius * 0.30f));
+			rg_vec3 globe = rg_v3_sub(centre, rg_v3_scale(outward,
+								      eye_radius * 0.55f));
+
+			/* The rim stays on the hide and the globe becomes the lens mesh,
+			 * so the socket boundary reads as skin and the eye as glass. */
+			if (!builder->eyes_only) {
+				emit_sphere(builder, rim, eye_radius * 1.30f,
+					    skin_one(skeleton->head_joint), 0.55f);
+			}
+			emit_sphere(builder, globe, eye_radius * 0.92f,
+				    skin_one(skeleton->head_joint), 0.85f);
+		}
+	}
+}
+
 /* Head: a tapered skull along -Z with a brow ridge, plus a jaw that opens. */
 static void emit_head(mesh_builder *builder, const rg_alien_genome *genome,
 		      const rg_alien_skeleton *skeleton, const rg_vec3 *rest)
@@ -660,7 +705,9 @@ static void emit_head(mesh_builder *builder, const rg_alien_genome *genome,
 		sections[i].u_base = 0.26f;
 		sections[i].v = t * 0.2f;
 	}
-	emit_tube(builder, sections, 8, true, true);
+	if (!builder->eyes_only) {
+		emit_tube(builder, sections, 8, true, true);
+	}
 
 	{
 		rg_vec3 jaw = rest[skeleton->jaw_joint];
@@ -685,31 +732,13 @@ static void emit_head(mesh_builder *builder, const rg_alien_genome *genome,
 			jaw_sections[i].u_base = 0.30f;
 			jaw_sections[i].v = t * 0.1f;
 		}
-		emit_tube(builder, jaw_sections, 4, true, true);
+		if (!builder->eyes_only) {
+			emit_tube(builder, jaw_sections, 4, true, true);
+		}
 	}
 
-	/* Eyes sit in the accent uv region, so the surface shader glows them. Seated
-	 * on the skull's own lofted section, which is the only way to be sure the
-	 * sphere sits in the brow instead of on the crown or off the nose. */
-	{
-		const mesh_section *brow = &sections[5];
-		float eye_radius = radius * 0.22f;
-
-		for (uint32_t eye = 0; eye < genome->eyes; eye++) {
-			float lane = genome->eyes == 1
-					     ? 0.0f
-					     : ((float)eye / (float)(genome->eyes - 1)) * 2.0f - 1.0f;
-			float side = lane <= 0.0f ? -1.0f : 1.0f;
-			float height = 0.34f + fabsf(lane) * 0.10f;
-			float across = sqrtf(rg_clamp01(1.0f - height * height));
-			rg_vec3 centre = rg_v3_add(
-				brow->centre,
-				rg_v3_add(rg_v3_scale(brow->side, side * across * brow->rx * 0.96f),
-					  rg_v3_scale(brow->up, height * brow->ry * 0.96f)));
-
-			emit_sphere(builder, centre, eye_radius, skin_one(skeleton->head_joint),
-				    0.80f);
-		}
+	if (!builder->skip_eyes) {
+		emit_eyes(builder, genome, skeleton, &sections[5]);
 	}
 }
 
@@ -1015,6 +1044,11 @@ static void build_parts(mesh_builder *builder, const rg_alien_genome *genome,
 			const rg_alien_skeleton *skeleton, const rg_vec3 *rest, uint32_t samples,
 			uint32_t columns)
 {
+	if (builder->eyes_only) {
+		emit_head(builder, genome, skeleton, rest);
+		return;
+	}
+
 	emit_body(builder, genome, skeleton, rest, samples);
 	emit_head(builder, genome, skeleton, rest);
 	for (uint32_t i = 0; i < skeleton->limb_count; i++) {
@@ -1106,8 +1140,8 @@ static void finish_vertices(rg_alien_mesh *mesh)
 	}
 }
 
-bool rg_alien_mesh_build(rg_arena *arena, const rg_alien_genome *genome, uint32_t lod,
-			 rg_alien_mesh *out)
+static bool mesh_build(rg_arena *arena, const rg_alien_genome *genome, uint32_t lod,
+		       bool eyes_only, bool skip_eyes, rg_alien_mesh *out)
 {
 	rg_alien_skeleton skeleton;
 	mesh_builder builder;
@@ -1126,7 +1160,9 @@ bool rg_alien_mesh_build(rg_arena *arena, const rg_alien_genome *genome, uint32_
 	rest_positions(&skeleton, rest);
 
 	memset(&builder, 0, sizeof(builder));
-	builder.ring = lod == 0 ? 28u : (lod == 1 ? 12u : 6u);
+	builder.eyes_only = eyes_only;
+	builder.skip_eyes = skip_eyes;
+	builder.ring = eyes_only ? 12u : (lod == 0 ? 28u : (lod == 1 ? 12u : 6u));
 	samples = lod == 0 ? (uint32_t)skeleton.spine_count * 6u + 5u : (lod == 1 ? 7u : 4u);
 	if (samples > 24) {
 		samples = 24;
@@ -1181,6 +1217,29 @@ bool rg_alien_mesh_build(rg_arena *arena, const rg_alien_genome *genome, uint32_
 		out->bounds_max = rg_v3_max(out->bounds_max, out->vertices[i].position);
 	}
 	return true;
+}
+
+bool rg_alien_mesh_build(rg_arena *arena, const rg_alien_genome *genome, uint32_t lod,
+			 rg_alien_mesh *out)
+{
+	return mesh_build(arena, genome, lod, false, false, out);
+}
+
+/* The eyes as their own mesh, so they can be drawn with a lens material while the
+ * rest of the head keeps the hide. Weighted to the head joint alone, so they
+ * follow the skull without a second skeleton. */
+bool rg_alien_mesh_build_eyes(rg_arena *arena, const rg_alien_genome *genome, uint32_t lod,
+			      rg_alien_mesh *out)
+{
+	return mesh_build(arena, genome, lod, true, false, out);
+}
+
+/* The body without its eyes, for a renderer that draws them separately with a
+ * lens material. */
+bool rg_alien_mesh_build_body(rg_arena *arena, const rg_alien_genome *genome, uint32_t lod,
+			      rg_alien_mesh *out)
+{
+	return mesh_build(arena, genome, lod, false, true, out);
 }
 
 void rg_alien_surface_from_genome(const rg_alien_genome *genome, rg_alien_surface *out)
