@@ -400,6 +400,7 @@ typedef struct {
 	float lobe_phase;
 	rg_alien_skin skin;
 	float u_base; /* texture column offset, to keep parts in their own region */
+	float u_scale; /* UV covered by one full ring; 0 keeps the part default */
 	float v;
 } mesh_section;
 
@@ -502,10 +503,13 @@ static void emit_tube(mesh_builder *builder, const mesh_section *sections, uint3
 	}
 	for (uint32_t i = 0; i < count; i++) {
 		uint32_t base = builder->vertex_count;
+		float u_step = sections[i].u_scale > 0.0f ? sections[i].u_scale : 0.25f;
+
 		for (uint32_t k = 0; k < ring; k++) {
 			float angle = (float)k / (float)ring * RG_TAU;
 			builder_vertex(builder, section_point(&sections[i], angle),
-				       rg_v2(sections[i].u_base + (float)k / (float)ring * 0.25f,
+				       rg_v2(sections[i].u_base +
+						     (float)k / (float)ring * u_step,
 					     sections[i].v),
 				       sections[i].skin);
 		}
@@ -513,7 +517,7 @@ static void emit_tube(mesh_builder *builder, const mesh_section *sections, uint3
 			if (cap_start) {
 				uint32_t centre =
 					builder_vertex(builder, sections[i].centre,
-						       rg_v2(sections[i].u_base + 0.125f, sections[i].v),
+						       rg_v2(sections[i].u_base + 0.5f * u_step, sections[i].v),
 						       sections[i].skin);
 				for (uint32_t k = 0; k < ring; k++) {
 					uint32_t a = base + k;
@@ -547,7 +551,7 @@ static void emit_tube(mesh_builder *builder, const mesh_section *sections, uint3
 	if (cap_end) {
 		const mesh_section *last = &sections[count - 1];
 		uint32_t centre = builder_vertex(builder, last->centre,
-						 rg_v2(last->u_base + 0.125f, last->v), last->skin);
+						 rg_v2(last->u_base + 0.5f * (last->u_scale > 0.0f ? last->u_scale : 0.25f), last->v), last->skin);
 		for (uint32_t k = 0; k < ring; k++) {
 			uint32_t a = previous_first + k;
 			uint32_t b = previous_first + (k + 1u) % ring;
@@ -663,16 +667,20 @@ static void emit_head(mesh_builder *builder, const rg_alien_genome *genome,
 		float jaw_radius = skeleton->joints[skeleton->jaw_joint].radius;
 		mesh_section jaw_sections[4];
 
+		/* The lower jaw spans most of the snout and starts back inside the
+		 * skull: a narrow cone under the chin reads as an open mouth with no
+		 * hinge, and its rear cap leaves a seam across the throat. */
 		for (uint32_t i = 0; i < 4; i++) {
 			float t = (float)i / 3.0f;
 			memset(&jaw_sections[i], 0, sizeof(jaw_sections[i]));
 			jaw_sections[i].centre =
-				rg_v3(jaw.x, jaw.y - jaw_radius * 0.12f * t,
-				      jaw.z - length * 0.34f * t);
+				rg_v3(jaw.x, jaw.y - jaw_radius * 0.16f * t * t,
+				      rg_lerp_f(head.z - radius * 0.10f,
+						head.z - length * 0.62f, t));
 			jaw_sections[i].side = rg_v3(1.0f, 0.0f, 0.0f);
 			jaw_sections[i].up = rg_v3(0.0f, 1.0f, 0.0f);
-			jaw_sections[i].rx = jaw_radius * (1.15f - t * 0.45f);
-			jaw_sections[i].ry = jaw_radius * 0.78f * (1.0f - t * 0.30f);
+			jaw_sections[i].rx = rg_lerp_f(radius * 0.86f, radius * 0.30f, t);
+			jaw_sections[i].ry = rg_lerp_f(radius * 0.40f, radius * 0.16f, t);
 			jaw_sections[i].skin = skin_one(skeleton->jaw_joint);
 			jaw_sections[i].u_base = 0.30f;
 			jaw_sections[i].v = t * 0.1f;
@@ -777,6 +785,9 @@ static void emit_body(mesh_builder *builder, const rg_alien_genome *genome,
 		sections[i].lobe_phase = (float)i * 0.9f;
 		sections[i].skin = skin_blend(chain[segment], chain[next], local);
 		sections[i].u_base = 0.0f;
+		/* One UV unit must cover the same distance around the trunk as along
+		 * it, or the hide's cells stretch into ribbons. */
+		sections[i].u_scale = 0.35f * RG_TAU * 0.5f * (sections[i].rx + sections[i].ry);
 		sections[i].v = t * total * 0.35f;
 	}
 	emit_tube(builder, sections, count, true, true);

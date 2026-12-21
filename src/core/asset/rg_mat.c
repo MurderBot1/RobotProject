@@ -51,17 +51,17 @@ static const mat_family_def g_family[RG_MAT_FAMILY_COUNT] = {
 				1.00f, 0.25f, 0.28f, 1.0f, 0.0009f, 0.55f, 3.0f, 2u, 26u, 210u, false },
 	[RG_MAT_MACHINED_METAL] = { "machined_metal", { 0.58f, 0.59f, 0.60f },
 				    { 0.36f, 0.36f, 0.37f }, 0.80f, 0.15f, 0.32f, 1.0f, 0.0008f,
-				    0.55f, 3.0f, 2u, 40u, 260u, false },
+				    0.55f, 3.0f, 2u, 40u, 260u, true },
 	[RG_MAT_ANODISED] = { "anodised", { 0.12f, 0.14f, 0.19f }, { 0.70f, 0.71f, 0.72f }, 1.00f,
-			      0.10f, 0.32f, 0.65f, 0.0006f, 0.55f, 3.0f, 2u, 30u, 220u, false },
+			      0.10f, 0.32f, 0.65f, 0.0006f, 0.55f, 3.0f, 2u, 30u, 220u, true },
 	[RG_MAT_CARBON] = { "carbon", { 0.055f, 0.057f, 0.062f }, { 0.14f, 0.145f, 0.15f }, 0.55f,
-			    0.05f, 0.30f, 0.10f, 0.0008f, 0.60f, 3.0f, 2u, 24u, 200u, false },
+			    0.05f, 0.30f, 0.10f, 0.0008f, 0.60f, 3.0f, 2u, 24u, 200u, true },
 	[RG_MAT_GUNMETAL] = { "gunmetal", { 0.27f, 0.28f, 0.30f }, { 0.44f, 0.45f, 0.47f }, 1.10f,
-			      0.45f, 0.42f, 1.0f, 0.0015f, 0.40f, 3.5f, 2u, 20u, 180u, false },
+			      0.45f, 0.42f, 1.0f, 0.0015f, 0.40f, 3.5f, 2u, 20u, 180u, true },
 	[RG_MAT_RUBBER] = { "rubber", { 0.055f, 0.055f, 0.057f }, { 0.12f, 0.12f, 0.12f }, 0.55f,
 			    0.10f, 0.88f, 0.0f, 0.0020f, 0.50f, 3.0f, 3u, 26u, 200u, true },
 	[RG_MAT_GLASS] = { "glass", { 0.030f, 0.034f, 0.038f }, { 0.75f, 0.78f, 0.80f }, 1.60f,
-			   0.05f, 0.05f, 0.0f, 0.0002f, 0.85f, 1.5f, 1u, 6u, 90u, false },
+			   0.05f, 0.05f, 0.0f, 0.0002f, 0.85f, 1.5f, 1u, 6u, 90u, true },
 	[RG_MAT_PLASTIC] = { "plastic", { 0.16f, 0.17f, 0.19f }, { 0.30f, 0.31f, 0.33f }, 0.70f,
 			     0.05f, 0.34f, 0.0f, 0.0004f, 0.75f, 2.0f, 2u, 14u, 160u, false },
 	[RG_MAT_EMISSIVE] = { "emissive", { 0.10f, 0.12f, 0.14f }, { 0.60f, 0.85f, 1.0f }, 0.60f,
@@ -73,7 +73,7 @@ static const mat_family_def g_family[RG_MAT_FAMILY_COUNT] = {
 	[RG_MAT_ICE] = { "ice", { 0.62f, 0.74f, 0.80f }, { 0.86f, 0.92f, 0.96f }, 2.00f, 0.10f,
 			 0.14f, 0.0f, 0.004f, 0.55f, 2.5f, 2u, 16u, 180u, false },
 	[RG_MAT_HIDE] = { "hide", { 0.26f, 0.24f, 0.20f }, { 0.34f, 0.20f, 0.16f }, 1.10f, 0.20f,
-			  0.56f, 0.0f, 0.0045f, 0.45f, 3.0f, 3u, 14u, 150u, true },
+			  0.56f, 0.0f, 0.0130f, 0.45f, 3.0f, 3u, 14u, 150u, true },
 	[RG_MAT_SKIN] = { "skin", { 0.62f, 0.47f, 0.39f }, { 0.52f, 0.34f, 0.29f }, 0.42f, 0.10f,
 			  0.52f, 0.0f, 0.0007f, 0.70f, 2.0f, 2u, 20u, 260u, true },
 	[RG_MAT_CLOTH] = { "cloth", { 0.30f, 0.32f, 0.28f }, { 0.20f, 0.21f, 0.19f }, 0.40f, 0.10f,
@@ -317,14 +317,14 @@ static void mat_hide_field(const mat_ctx *c, float u, float v, mat_texel *t)
 		float dome = (1.0f - rg_clamp01(f1 * 3.0f)) * meso;
 
 		t->height = 0.5f + (macro - 0.5f) * 0.18f * c->bands.weight[RG_MAT_BAND_MACRO] +
-			    (dome - 0.4f) * 0.22f + (ripple - 0.5f) * 0.16f * c->detail +
-			    (pore - 0.5f) * 0.10f * c->detail * micro - seam * 0.22f;
+			    (dome - 0.4f) * 0.30f + (ripple - 0.5f) * 0.16f * c->detail +
+			    (pore - 0.5f) * 0.10f * c->detail * micro - seam * 0.34f;
 		t->height = rg_clamp01(t->height);
 		t->roughness = mat_byte(rg_clamp01(c->def->roughness + (ripple - 0.5f) * 0.14f +
 						   seam * 0.10f - dome * 0.05f));
 		t->metallic = 0u;
 		t->cavity = mat_byte(rg_clamp01(1.0f - seam * 0.8f - (1.0f - dome) * 0.12f));
-		t->tone = mat_byte(rg_clamp01(macro * 0.5f + cell_id * 0.32f + dome * 0.18f));
+		t->tone = mat_byte(rg_clamp01(macro * 0.45f + cell_id * 0.45f + dome * 0.18f));
 		t->wear = mat_byte(rg_clamp01((ripple * 0.6f + dome * 0.4f) * 0.9f + seam * 0.1f));
 		t->emissive = 0u;
 		t->micro = mat_byte(pore);
@@ -353,15 +353,15 @@ static void mat_skin_field(const mat_ctx *c, float u, float v, mat_texel *t)
 		float crease_dip = rg_smoothstep_f(0.55f, 0.95f, crease) * meso;
 
 		t->height = 0.55f + (macro - 0.5f) * 0.06f * c->bands.weight[RG_MAT_BAND_MACRO] +
-			    (crease - 0.5f) * 0.07f * c->detail * meso - pore * 0.06f -
+			    (crease - 0.5f) * 0.035f * c->detail * meso - pore * 0.14f -
 			    crease_dip * 0.05f;
 		t->height = rg_clamp01(t->height);
 		/* Glossy where the skin is stretched, matte where oil pools: the pores are the
 		   rough end and the creases hold a little shadow. */
 		t->roughness = mat_byte(rg_clamp01(c->def->roughness + (macro - 0.5f) * 0.16f +
-						   pore * 0.10f + crease_dip * 0.06f));
+						   pore * 0.18f + crease_dip * 0.04f));
 		t->metallic = 0u;
-		t->cavity = mat_byte(rg_clamp01(1.0f - pore * 0.30f - crease_dip * 0.35f -
+		t->cavity = mat_byte(rg_clamp01(1.0f - pore * 0.55f - crease_dip * 0.20f -
 						(1.0f - macro) * 0.06f));
 		t->tone = mat_byte(rg_clamp01(macro * 0.55f + pore_id * 0.45f));
 		/* `wear` is the flush mask here: more blood near the surface in the creases,
@@ -421,7 +421,7 @@ static void mat_cloth_field(const mat_ctx *c, float u, float v, mat_texel *t)
 	float slub = mat_noise(c, u, v, c->def->macro_cycles * 2u, 2, 62u) * 0.5f + 0.5f;
 	float meso = c->bands.weight[RG_MAT_BAND_MESO];
 	float micro = c->bands.weight[RG_MAT_BAND_MICRO];
-	float warp = 0.5f + 0.5f * sinf(u * (float)threads * RG_TAU);
+	float warp = 0.5f + 0.5f * sinf((u + (slub - 0.5f) * 0.08f) * (float)threads * RG_TAU);
 	float weft = 0.5f + 0.5f * sinf(v * (float)threads * RG_TAU);
 	/* Warp and weft as a product rather than by parity: the crossing is where both
 	   are high, the gap where either is low, and the field stays continuous across
@@ -441,6 +441,161 @@ static void mat_cloth_field(const mat_ctx *c, float u, float v, mat_texel *t)
 	t->wear = mat_byte(rg_clamp01(fuzz));
 	t->emissive = 0u;
 	t->micro = mat_byte(fuzz);
+}
+
+/* --- machined metal ------------------------------------------------------
+ *
+ * A tool bit leaves one direction of marks: a tight, high-frequency ripple across
+ * the feed direction and almost nothing along it, plus scallops where the pass
+ * stepped over. That anisotropy is the whole read -- machined aluminium looks like
+ * brushed steel turned ninety degrees and polished, not like a rougher steel.
+ */
+static void mat_machined_field(const mat_ctx *c, float u, float v, mat_texel *t)
+{
+	float feed = mat_streak(c, u, v, c->def->macro_cycles, 90u, 2, 71u);
+	float scallop = mat_noise(c, u, v, c->def->meso_cycles, 3, 72u);
+	float grain = mat_noise(c, u, v, c->def->micro_cycles, 2, 73u);
+	float meso = c->bands.weight[RG_MAT_BAND_MESO];
+	float micro = c->bands.weight[RG_MAT_BAND_MICRO];
+	float tool = 0.5f + 0.5f * feed;
+
+	t->height = 0.55f + (tool - 0.5f) * 0.16f * meso + scallop * 0.05f * c->detail * meso +
+		    grain * 0.03f * c->detail * micro;
+	t->height = rg_clamp01(t->height);
+	/* The highlight is tight and it varies with the pass, which is what a machined
+	   face does when the light rakes it. */
+	t->roughness = mat_byte(rg_clamp01(c->def->roughness + (tool - 0.5f) * 0.16f +
+					   scallop * 0.05f));
+	t->metallic = 255u;
+	t->cavity = mat_byte(rg_clamp01(1.0f - (1.0f - tool) * 0.25f));
+	t->tone = mat_byte(tool);
+	t->wear = 0u;
+	t->emissive = 0u;
+	t->micro = mat_byte(grain * 0.5f + 0.5f);
+}
+
+/* --- anodised aluminium ---------------------------------------------------
+ *
+ * A dye in a thin oxide layer over metal. It keeps a metal's specular tint while
+ * the colour comes from the film, the surface is nearly as smooth as the metal
+ * under it, and it fades unevenly where the bath was weak -- which is what
+ * separates it from paint at a glance: paint is dielectric and anodising is not.
+ */
+static void mat_anodised_field(const mat_ctx *c, float u, float v, mat_texel *t)
+{
+	float bath = mat_noise(c, u, v, c->def->macro_cycles, 3, 81u);
+	float film = mat_noise(c, u, v, c->def->meso_cycles, 3, 82u);
+	float pore = mat_noise(c, u, v, c->def->micro_cycles, 2, 83u) * 0.5f + 0.5f;
+	float meso = c->bands.weight[RG_MAT_BAND_MESO];
+	float micro = c->bands.weight[RG_MAT_BAND_MICRO];
+
+	t->height = 0.56f + (bath - 0.5f) * 0.05f + film * 0.035f * c->detail * meso +
+		    (pore - 0.5f) * 0.02f * c->detail * micro;
+	t->height = rg_clamp01(t->height);
+	t->roughness = mat_byte(rg_clamp01(c->def->roughness + film * 0.09f +
+					   (pore - 0.5f) * 0.05f));
+	/* Half metal: the oxide is dielectric but thin enough that the metal underneath
+	   still sets the specular colour. */
+	t->metallic = mat_byte(rg_clamp01(0.55f + bath * 0.10f));
+	t->cavity = mat_byte(rg_clamp01(1.0f - rg_max_f(0.0f, -film) * 0.2f));
+	t->tone = mat_byte(bath * 0.5f + 0.5f);
+	t->wear = 0u;
+	t->emissive = 0u;
+	t->micro = mat_byte(pore);
+}
+
+/* --- gunmetal -------------------------------------------------------------
+ *
+ * Cast and blasted: a blotchy, slightly pitted face that scatters rather than
+ * reflects, dark enough that its specular is a sheen instead of a highlight. The
+ * pits and the blotches are what tell it from machined metal at 1:1.
+ */
+static void mat_gunmetal_field(const mat_ctx *c, float u, float v, mat_texel *t)
+{
+	float f1;
+	float f2;
+	float cell_id;
+	float blotch = mat_noise(c, u, v, c->def->macro_cycles, 3, 91u);
+	float cast = mat_noise(c, u, v, c->def->meso_cycles, 3, 92u);
+	float grain = mat_noise(c, u, v, c->def->micro_cycles, 2, 93u) * 0.5f + 0.5f;
+	float meso = c->bands.weight[RG_MAT_BAND_MESO];
+	float micro = c->bands.weight[RG_MAT_BAND_MICRO];
+
+	mat_cells(u, v, c->def->micro_cycles / 8u, c->seed + 0x71b3u, &f1, &f2, &cell_id);
+	{
+		float pit = (1.0f - rg_clamp01(f1 * 3.0f)) * micro;
+
+		t->height = 0.55f + blotch * 0.06f + cast * 0.17f * c->detail * meso +
+			    (grain - 0.5f) * 0.06f * c->detail * micro - pit * 0.10f;
+		t->height = rg_clamp01(t->height);
+		t->roughness = mat_byte(rg_clamp01(c->def->roughness + cast * 0.12f + pit * 0.10f));
+		t->metallic = 255u;
+		t->cavity = mat_byte(rg_clamp01(1.0f - pit * 0.45f - (1.0f - (cast * 0.5f + 0.5f)) * 0.12f));
+		t->tone = mat_byte(rg_clamp01(blotch * 0.5f + 0.5f));
+		t->wear = 0u;
+		t->emissive = 0u;
+		t->micro = mat_byte(grain);
+	}
+}
+
+/* --- carbon composite -----------------------------------------------------
+ *
+ * A twill: two fibre directions crossing in a repeating stagger, each bundle with
+ * its own fine streaks, under a resin that makes the whole thing glossy. The sheen
+ * follows the weave, so the surface reads as anisotropic cloth-in-plastic rather
+ * than as dark plastic with a pattern drawn on it.
+ */
+static void mat_carbon_field(const mat_ctx *c, float u, float v, mat_texel *t)
+{
+	uint32_t bundles = c->def->meso_cycles;
+	float warp = 0.5f + 0.5f * sinf(u * (float)bundles * RG_TAU);
+	float weft = 0.5f + 0.5f * sinf(v * (float)bundles * RG_TAU);
+	float fibre_u = mat_streak(c, u, v, c->def->micro_cycles, 3u, 2, 101u) * 0.5f + 0.5f;
+	float fibre_v = mat_streak(c, u, v, c->def->micro_cycles, 3u, 2, 102u) * 0.5f + 0.5f;
+	float meso = c->bands.weight[RG_MAT_BAND_MESO];
+	float micro = c->bands.weight[RG_MAT_BAND_MICRO];
+	float cross = warp * weft;
+	float top = rg_max_f(warp, weft);
+	float fibre = ((warp > weft ? fibre_u : fibre_v) - 0.5f);
+
+	t->height = 0.45f + cross * 0.26f * meso + fibre * 0.06f * c->detail * micro;
+	t->height = rg_clamp01(t->height);
+	/* Resin gloss over bundles that are matte: the roughness difference is the
+	   twill read, and it is why carbon never looks like dark paint. */
+	t->roughness = mat_byte(rg_clamp01(c->def->roughness + (1.0f - top) * 0.18f +
+					   fibre * 0.05f));
+	t->metallic = mat_byte(rg_clamp01(c->def->metallic * 255.0f + top * 40.0f));
+	t->cavity = mat_byte(rg_clamp01(0.55f + cross * 0.45f));
+	t->tone = mat_byte(rg_clamp01(top * 0.7f + cross * 0.3f));
+	t->wear = 0u;
+	t->emissive = 0u;
+	t->micro = mat_byte(fibre_u * 0.5f + 0.5f);
+}
+
+/* --- glass ----------------------------------------------------------------
+ *
+ * Smooth, dark and almost perfectly specular, with the smudges and micro-scratches
+ * that make a real pane stop being invisible. Everything here is low amplitude on
+ * purpose: a rough glass reads as plastic, and a clean glass reads as nothing.
+ */
+static void mat_glass_field(const mat_ctx *c, float u, float v, mat_texel *t)
+{
+	float smudge = mat_noise(c, u, v, c->def->macro_cycles, 3, 111u) * 0.5f + 0.5f;
+	float smear = mat_noise(c, u, v, c->def->meso_cycles, 2, 112u) * 0.5f + 0.5f;
+	float scratch = mat_streak(c, u, v, c->def->meso_cycles, 30u, 2, 113u);
+	float meso = c->bands.weight[RG_MAT_BAND_MESO];
+	float line = (1.0f - rg_clamp01(fabsf(scratch) * 40.0f)) * meso;
+
+	t->height = 0.6f + (smudge - 0.5f) * 0.02f + line * 0.03f;
+	t->height = rg_clamp01(t->height);
+	t->roughness = mat_byte(rg_clamp01(c->def->roughness + (smudge - 0.5f) * 0.10f +
+					   smear * 0.05f + line * 0.08f));
+	t->metallic = 0u;
+	t->cavity = mat_byte(rg_clamp01(1.0f - line * 0.10f));
+	t->tone = mat_byte(smudge);
+	t->wear = 0u;
+	t->emissive = 0u;
+	t->micro = mat_byte(smear * 0.5f + 0.5f);
 }
 
 static void mat_field(const mat_ctx *c, float u, float v, mat_texel *t)
@@ -463,6 +618,21 @@ static void mat_field(const mat_ctx *c, float u, float v, mat_texel *t)
 		break;
 	case RG_MAT_CLOTH:
 		mat_cloth_field(c, u, v, t);
+		break;
+	case RG_MAT_MACHINED_METAL:
+		mat_machined_field(c, u, v, t);
+		break;
+	case RG_MAT_ANODISED:
+		mat_anodised_field(c, u, v, t);
+		break;
+	case RG_MAT_GUNMETAL:
+		mat_gunmetal_field(c, u, v, t);
+		break;
+	case RG_MAT_CARBON:
+		mat_carbon_field(c, u, v, t);
+		break;
+	case RG_MAT_GLASS:
+		mat_glass_field(c, u, v, t);
 		break;
 	default:
 		memset(t, 0, sizeof(*t));
@@ -529,6 +699,54 @@ static void mat_palette(const mat_ctx *c, const mat_texel *t, rg_vec3 *out_colou
 		colour = rg_v3(colour.x * (1.0f + 0.10f * wear), colour.y * (1.0f - 0.04f * wear),
 			       colour.z * (1.0f - 0.08f * wear));
 		colour = rg_v3_scale(colour, 0.94f + 0.06f * cavity);
+		break;
+	}
+	case RG_MAT_MACHINED_METAL: {
+		/* A cut face: the metal's own colour with the pass marks catching a little
+		   more light than the flats between them. */
+		float tool = (float)t->tone * (1.0f / 255.0f);
+
+		colour = rg_v3_lerp(c->accent, c->tint, tool);
+		colour = rg_v3_scale(colour, 0.94f + 0.08f * tool);
+		colour = rg_v3_scale(colour, 0.92f + 0.08f * cavity);
+		break;
+	}
+	case RG_MAT_ANODISED: {
+		/* The dye is in the film, so the colour is the tint at full strength and the
+		   bath variation only shifts its depth. */
+		float bath = (float)t->tone * (1.0f / 255.0f);
+
+		colour = rg_v3_scale(c->tint, 0.82f + 0.30f * bath);
+		colour = rg_v3_lerp(colour, c->accent, 0.10f * (1.0f - bath));
+		colour = rg_v3_scale(colour, 0.96f + 0.06f * cavity);
+		break;
+	}
+	case RG_MAT_GUNMETAL: {
+		/* Dark, cool and uneven: the blotches are the casting, the pits are dark. */
+		float blotch = (float)t->tone * (1.0f / 255.0f);
+
+		colour = rg_v3_lerp(rg_v3_scale(c->tint, 0.72f), c->accent, blotch * 0.55f);
+		colour = rg_v3_scale(colour, 0.70f + 0.30f * cavity);
+		break;
+	}
+	case RG_MAT_CARBON: {
+		/* Resin over bundles: the bundle tops are darker and glossier, the gaps hold
+		   a little shadow, and the fibre direction shifts the tone slightly. */
+		float top = (float)t->tone * (1.0f / 255.0f);
+		float fibre = (float)t->micro * (1.0f / 255.0f);
+
+		colour = rg_v3_scale(c->tint, 0.75f + 0.55f * top);
+		colour = rg_v3_lerp(colour, c->accent, 0.20f * fibre);
+		colour = rg_v3_scale(colour, 0.72f + 0.28f * cavity);
+		break;
+	}
+	case RG_MAT_GLASS: {
+		/* Nearly colourless: what little colour there is comes from the tint and the
+		   smudges, and the smudges are where it is dirtiest. */
+		float smudge = (float)t->tone * (1.0f / 255.0f);
+
+		colour = rg_v3_lerp(c->tint, c->accent, 0.10f + 0.25f * smudge);
+		colour = rg_v3_scale(colour, 0.95f + 0.10f * smudge);
 		break;
 	}
 	case RG_MAT_ROCK: {

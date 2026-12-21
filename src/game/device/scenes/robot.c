@@ -39,6 +39,7 @@ typedef struct {
 	uint32_t mesh_count;
 	uint16_t part_mesh[RG_ROBOT_MAX_PARTS];
 	rg_material materials[RG_ROBOT_MAT_COUNT];
+	rg_transform muzzle;
 	rg_robot_body body;
 	rg_robot_mesh layout;
 	rg_robot_draw_list list;
@@ -90,10 +91,10 @@ typedef struct {
 
 static const robot_material_surface robot_material_surfaces[RG_ROBOT_MAT_COUNT] = {
 	{ RG_MAT_PAINTED_METAL, 1.35f, 0x51c0u },  /* hull */
-	{ RG_MAT_MACHINED_METAL, 0.22f, 0x51c1u }, /* actuator */
-	{ RG_MAT_GUNMETAL, 0.24f, 0x51c2u },	   /* weapon */
+	{ RG_MAT_MACHINED_METAL, 1.25f, 0x51c1u }, /* actuator */
+	{ RG_MAT_GUNMETAL, 1.30f, 0x51c2u },	   /* weapon */
 	{ RG_MAT_FAMILY_COUNT, 0.0f, 0u },	   /* emitter: a level, not a surface */
-	{ RG_MAT_ANODISED, 0.20f, 0x51c3u },	   /* trim */
+	{ RG_MAT_ANODISED, 1.20f, 0x51c3u },	   /* trim */
 	{ RG_MAT_FAMILY_COUNT, 0.0f, 0u },	   /* glass: transparent, no family */
 };
 
@@ -269,6 +270,9 @@ static void build_body(rg_gfx *gfx)
 				      RG_BONE_HAND_R, rg_v3(-0.27f, g + 1.46f, 0.74f),
 				      rg_v3(-0.95f, g + 1.05f, -0.05f));
 		rg_rig_evaluate(&rig, &pose, world);
+		/* The arc emitter's muzzle, kept so a close pass can be framed from the one
+		   point the weapon actually fires from rather than from a typed-in guess. */
+		g_scene.muzzle = rg_rig_socket(&rig, world, RG_SOCKET_MUZZLE_ARC_L);
 		rg_robot_draw_list_build(&g_scene.body, &g_scene.layout, world, &g_scene.list);
 	}
 	g_scene.built = true;
@@ -454,6 +458,100 @@ static void robot_hud_draw(rg_gfx *gfx, const rg_gfx_frame_params *params)
 	draw_hud(gfx);
 }
 
+/* The map: the robot as a drone sees it, with the squad map inset in the corner of
+ * the same frame. One capture then proves two things at once — the robot standing
+ * in the world it belongs to, and the multi-view path that draws a second camera
+ * over the first.
+ *
+ * The inset is a real second view, not a picture of a map: `rg_demo_scene_add_map`
+ * builds a camera 460 m above the first view and appends it, so whatever the scene
+ * draws appears in both. The draw below therefore fills every view rather than only
+ * the primary one, which is what makes the robot visible on the map as well as in
+ * the frame. */
+static bool g_map_inset;
+
+static void robot_frame_map(rg_gfx_frame *frame)
+{
+	float ground = rg_demo_terrain_height(0.0f, 0.0f);
+
+	rg_demo_scene_sky(frame, &robot_sky_three_quarter);
+	if (frame->view_count == 0) {
+		return;
+	}
+	/* Drone height, looking down the line the unit would fly: high enough that the
+	 * ground reads as terrain rather than as a stage. */
+	set_camera(&frame->views[0], rg_v3(4.0f, ground + 3.4f, 6.4f),
+		   rg_v3(0.0f, ground + 1.15f, 0.0f), 38.0f);
+	g_map_inset = rg_demo_scene_add_map(frame);
+}
+
+static void robot_map_draw(rg_gfx *gfx, const rg_gfx_frame_params *params)
+{
+	uint32_t view;
+	uint32_t i;
+
+	(void)params;
+	build_body(gfx);
+	if (!g_scene.built || g_scene.mesh_count == 0) {
+		return;
+	}
+	for (view = 0; view < (g_map_inset ? 2u : 1u); ++view) {
+		for (i = 0; i < g_scene.list.count; ++i) {
+			const rg_robot_draw_item *item = &g_scene.list.items[i];
+			uint32_t mesh_index = (uint32_t)(item->mesh - 1u);
+
+			if (item->material >= RG_ROBOT_MAT_COUNT || mesh_index >= g_scene.mesh_count) {
+				continue;
+			}
+			if (g_scene.meshes[mesh_index] == RG_MESH_NONE ||
+			    g_scene.materials[item->material] == RG_MATERIAL_NONE) {
+				continue;
+			}
+			rg_gfx_draw(gfx, view, g_scene.meshes[mesh_index],
+				    g_scene.materials[item->material],
+				    rg_robot_draw_item_matrix(item));
+		}
+	}
+}
+
+/* Down the barrel. The muzzle is the one surface a player looks into every time
+ * they fire, and this is the frame that judges it: the camera sits in front of the
+ * emitter's own socket, looking back along the bore, so the recess, the trim mouth
+ * and the emitter ring are all visible at once. */
+static void robot_frame_muzzle(rg_gfx_frame *frame)
+{
+	rg_vec3 axis;
+	rg_vec3 eye;
+	rg_vec3 look;
+
+	rg_demo_scene_sky(frame, &robot_sky_three_quarter);
+	build_body(rg_demo_gfx());
+	if (!g_scene.built || frame->view_count == 0) {
+		return;
+	}
+	axis = rg_quat_forward(g_scene.muzzle.rotation);
+	look = g_scene.muzzle.position;
+	eye = rg_v3_add(look, rg_v3_scale(axis, 0.42f));
+	rg_diag_log("muzzle: at %f %f %f axis %f %f %f eye %f %f %f", (double)look.x,
+		    (double)look.y, (double)look.z, (double)axis.x, (double)axis.y,
+		    (double)axis.z, (double)eye.x, (double)eye.y, (double)eye.z);
+	set_camera(&frame->views[0], eye, look, 42.0f);
+}
+
+RG_DEMO_SCENE(robot_muzzle) = {
+	.name = "robot-muzzle",
+	.frame = robot_frame_muzzle,
+	.draw = robot_draw,
+	.reset = NULL,
+};
+
+RG_DEMO_SCENE(robot_map) = {
+	.name = "robot-map",
+	.frame = robot_frame_map,
+	.draw = robot_map_draw,
+	.reset = rg_demo_spawn_drone,
+};
+
 RG_DEMO_SCENE(robot) = {
 	.name = "robot",
 	.frame = robot_frame_three_quarter,
@@ -541,7 +639,7 @@ static void robot_fp_draw(rg_gfx *gfx, const rg_gfx_frame_params *params)
 		rg_transform presentation;
 
 		memset(&presentation, 0, sizeof presentation);
-		presentation.position = rg_v3(0.04f, -0.66f, 0.56f);
+		presentation.position = rg_v3(0.04f, -0.78f, 0.60f);
 		/* The presentation rig is authored with the body's forward, -Z, so a
 		 * camera that looks along +Z sees the inside of the arms without this
 		 * half turn. */

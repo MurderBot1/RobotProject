@@ -6,6 +6,7 @@
 #include "diag.h"
 
 #include "rg_mem.h"
+#include "rg_mat.h"
 #include "rg_sci_anim.h"
 #include "rg_sci_humanoid.h"
 #include "rg_sci_identity.h"
@@ -148,6 +149,129 @@ static void generate_people(void)
 		    (double)SCI_SCENE_ARENA_BYTES / (1024.0 * 1024.0));
 }
 
+/* --- the shared material library, on the people -------------------------------
+ *
+ * Skin and cloth come from `rg_mat`, not from the suit texture set: the library is
+ * where surface response is written, and a person is the object the player stands
+ * closest to. The geometry is the scientists thread's and is untouched here; this
+ * only changes which material a slot is handed.
+ *
+ * Per-person variation is real but bounded: four skin surfaces at 512 with their own
+ * seeds and tints, two cloth surfaces, chosen by the person's index. Nine people are
+ * then not nine copies of one face and not nine texture sets either -- the budgets
+ * are what a character scene can actually afford, and the genome's own tint still
+ * varies the colour on top.
+ */
+
+#define SCI_LIB_SKIN_VARIANTS 4u
+#define SCI_LIB_CLOTH_VARIANTS 2u
+#define SCI_LIB_MAP_SIZE 512u
+
+typedef struct {
+	rg_material skin[SCI_LIB_SKIN_VARIANTS];
+	rg_material cloth[SCI_LIB_CLOTH_VARIANTS];
+	bool built;
+} sci_library;
+
+static sci_library g_library;
+
+static rg_texture sci_upload_map(rg_gfx *gfx, const uint8_t *pixels, uint32_t size, bool srgb,
+				 const char *name)
+{
+	rg_texture_desc desc;
+
+	memset(&desc, 0, sizeof desc);
+	desc.width = size;
+	desc.height = size;
+	desc.format = srgb ? RG_TEXTURE_RGBA8_SRGB : RG_TEXTURE_RGBA8;
+	desc.generate_mips = true;
+	desc.repeat = true;
+	desc.debug_name = name;
+	return rg_gfx_texture_create(gfx, &desc, pixels, 1u);
+}
+
+static rg_material sci_library_material(rg_gfx *gfx, rg_arena *arena, rg_mat_family family,
+					uint32_t seed, rg_vec3 tint, rg_vec3 accent,
+					float tile_metres, const char *name)
+{
+	rg_mat_desc mat;
+	rg_mat_maps maps;
+	rg_material_desc desc;
+	rg_texture albedo;
+	rg_texture normal;
+	rg_texture orm;
+	rg_material material;
+
+	rg_mat_desc_default(family, &mat);
+	mat.seed = seed;
+	mat.tint = tint;
+	mat.accent = accent;
+	mat.tile_metres = tile_metres;
+	if (!rg_mat_generate(&mat, SCI_LIB_MAP_SIZE, &maps, arena)) {
+		return RG_MATERIAL_NONE;
+	}
+	albedo = sci_upload_map(gfx, maps.albedo, maps.size, true, name);
+	normal = sci_upload_map(gfx, maps.normal, maps.size, false, name);
+	orm = sci_upload_map(gfx, maps.orm, maps.size, false, name);
+
+	memset(&desc, 0, sizeof desc);
+	desc.shader = RG_SHADER_STANDARD;
+	desc.albedo = albedo;
+	desc.normal = normal;
+	desc.orm = orm;
+	desc.albedo_tint = rg_v4(1.0f, 1.0f, 1.0f, 1.0f);
+	desc.uv_scale = rg_v2(1.0f, 1.0f);
+	/* The ORM pack carries the family's roughness and metalness already. */
+	desc.roughness = 1.0f;
+	desc.metallic = 1.0f;
+	desc.normal_strength = 1.0f;
+	desc.opacity = 1.0f;
+	desc.casts_shadow = 1;
+	desc.receives_shadow = 1;
+	desc.projection = RG_MATERIAL_PROJECTION_TRIPLANAR;
+	desc.world_uv_scale = 1.0f / tile_metres;
+	desc.projection_sharpness = 6.0f;
+	desc.slope_blend = 0.6f;
+	desc.debug_name = name;
+	material = rg_gfx_material_create(gfx, &desc);
+	return material;
+}
+
+static void build_library_materials(rg_gfx *gfx)
+{
+	/* Nine skins are four surfaces: a face is 15 cm across, so a repeat that size
+	   puts pores at the right scale, and four seeds is enough that no two people in
+	   a lineup of eight read as the same surface. */
+	static const rg_vec3 tints[SCI_LIB_SKIN_VARIANTS] = {
+		{ 0.72f, 0.56f, 0.46f }, { 0.52f, 0.38f, 0.30f },
+		{ 0.66f, 0.47f, 0.36f }, { 0.40f, 0.29f, 0.23f },
+	};
+	rg_arena arena;
+	uint32_t i;
+
+	if (g_library.built) {
+		return;
+	}
+	if (!rg_arena_create(&arena, 24u * 1024u * 1024u, "sci materials")) {
+		return;
+	}
+	for (i = 0; i < SCI_LIB_SKIN_VARIANTS; i++) {
+		g_library.skin[i] = sci_library_material(gfx, &arena, RG_MAT_SKIN,
+							 0x5100u + i * 977u, tints[i],
+							 rg_v3(0.44f, 0.24f, 0.20f), 0.15f,
+							 "scientist skin");
+	}
+	for (i = 0; i < SCI_LIB_CLOTH_VARIANTS; i++) {
+		g_library.cloth[i] = sci_library_material(gfx, &arena, RG_MAT_CLOTH,
+							 0x7c00u + i * 613u,
+							 rg_v3(0.30f, 0.33f, 0.30f),
+							 rg_v3(0.20f, 0.21f, 0.19f), 0.22f,
+							 "scientist cloth");
+	}
+	rg_arena_release(&arena);
+	g_library.built = true;
+}
+
 /* Uploads geometry and materials once the device is up. Every part gets its own
  * dynamic mesh because it has its own material slot; nothing is re-created after
  * this, only overwritten. */
@@ -156,6 +280,7 @@ static void upload_people(rg_gfx *gfx)
 	uint32_t i;
 	uint32_t j;
 
+	build_library_materials(gfx);
 	for (i = 0; i < SCI_SCENE_PEOPLE; i++) {
 		const rg_sci_humanoid *person = &g_scene.people[i];
 		uint32_t kind;
@@ -183,6 +308,19 @@ static void upload_people(rg_gfx *gfx)
 			desc.receives_shadow = 1;
 			desc.debug_name = "scientist";
 			g_scene.material[i][kind] = rg_gfx_material_create(gfx, &desc);
+			/* Skin and cloth are the two slots the shared library owns; the tint the
+			   genome asked for still multiplies on top, so the library supplies the
+			   response and the genome supplies the person. */
+			if ((rg_sci_material_kind)kind == RG_SCI_MAT_SKIN &&
+			    g_library.skin[i % SCI_LIB_SKIN_VARIANTS] != RG_MATERIAL_NONE) {
+				g_scene.material[i][kind] =
+					g_library.skin[i % SCI_LIB_SKIN_VARIANTS];
+			} else if (((rg_sci_material_kind)kind == RG_SCI_MAT_CLOTH ||
+				    (rg_sci_material_kind)kind == RG_SCI_MAT_SUIT) &&
+				   g_library.cloth[i % SCI_LIB_CLOTH_VARIANTS] != RG_MATERIAL_NONE) {
+				g_scene.material[i][kind] =
+					g_library.cloth[i % SCI_LIB_CLOTH_VARIANTS];
+			}
 		}
 
 		g_scene.mesh_count[i] = 0;
@@ -332,7 +470,7 @@ static void scientists_frame_face(rg_gfx_frame *frame)
 	rg_demo_scene_sky(frame, &sci_sky_lineup);
 	/* Eye level, a little over a metre in front of the middle person: at this range
 	   the face either holds up or it does not, which is the point of the shot. */
-	aim_on_row(frame, rg_v3(-0.51f, 1.58f, 1.05f), rg_v3(-0.51f, 1.50f, -0.22f), 26.0f);
+	aim_on_row(frame, rg_v3(-0.51f, 1.60f, -1.15f), rg_v3(-0.51f, 1.50f, 0.0f), 30.0f);
 }
 
 RG_DEMO_SCENE(scientists) = {

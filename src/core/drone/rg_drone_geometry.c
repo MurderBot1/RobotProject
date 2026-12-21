@@ -509,10 +509,27 @@ static void build_arms(const rg_drone *drone, rg_drone_geometry *out)
 
 		/* The arm proper, then a gusset where it leaves the hull: the taper is what
 		   stops a thin bar meeting a fat motor in a mush. */
-		emit_box(out, RG_DRONE_MATERIAL_ARM, mid,
-			 rg_v3(RG_DRONE_ARM_WIDTH, RG_DRONE_ARM_HEIGHT,
-			       length + RG_DRONE_ARM_SOCKET),
-			 yaw);
+		/* The spar tapers toward the motor: half the arm is a deep section leaving
+		   the hull, the outer half a shallower one meeting the nacelle, so the arm
+		   reads as a structure rather than a bar with an engine bolted on. */
+		{
+			rg_vec3 direction = rg_v3_normalize(spine);
+			rg_vec3 inner_mid = rg_v3_add(
+				root, rg_v3_scale(direction, length * 0.25f + RG_DRONE_ARM_SOCKET * 0.5f));
+			rg_vec3 outer_mid = rg_v3_add(root, rg_v3_scale(direction, length * 0.75f));
+
+			inner_mid.y = RG_DRONE_ARM_HEIGHT_OFFSET + RG_DRONE_ARM_HEIGHT * 0.10f;
+			outer_mid.y = RG_DRONE_ARM_HEIGHT_OFFSET + RG_DRONE_ARM_HEIGHT * 0.22f;
+
+			emit_box(out, RG_DRONE_MATERIAL_ARM, inner_mid,
+				 rg_v3(RG_DRONE_ARM_WIDTH, RG_DRONE_ARM_HEIGHT,
+				       length * 0.5f + RG_DRONE_ARM_SOCKET),
+				 yaw);
+			emit_box(out, RG_DRONE_MATERIAL_ARM, outer_mid,
+				 rg_v3(RG_DRONE_ARM_WIDTH * 0.66f, RG_DRONE_ARM_HEIGHT * 0.62f,
+				       length * 0.5f + 0.02f),
+				 yaw);
+		}
 		emit_box(out, RG_DRONE_MATERIAL_ARM,
 			 rg_v3_add(mid, rg_v3_scale(rg_v3_normalize(spine),
 						    -(length * 0.5f - RG_DRONE_ARM_SOCKET))),
@@ -577,18 +594,29 @@ static void build_rotors(const rg_drone *drone, rg_drone_geometry *out)
 					   RG_DRONE_BLADE_CHORD);
 			part->rotor = (int8_t)index;
 
-			part = push_part(out, RG_DRONE_PART_BOX, RG_DRONE_MATERIAL_ROTOR);
-			if (!part) {
-				return;
+			/* Outboard of the inboard section the blade tapers, thins and washes
+			   out: chord and thickness fall along the span and the pitch eases off
+			   toward the tip, so the disc has a profile rather than a rectangular
+			   planform. Two segments carry it, because one step reads as a kink. */
+			for (int span = 0; span < 2; ++span) {
+				float reach = inner + outer * (0.5f + (float)span * 0.5f);
+				float chord = RG_DRONE_BLADE_CHORD * (span == 0 ? 0.78f : 0.50f);
+				float thick = RG_DRONE_BLADE_THICKNESS * (span == 0 ? 0.85f : 0.62f);
+				rg_quat washout = rg_quat_axis_angle(
+					rg_v3(1.0f, 0.0f, 0.0f),
+					RG_DRONE_BLADE_PITCH * (0.18f + 0.16f * (float)span) * spin);
+
+				part = push_part(out, RG_DRONE_PART_BOX, RG_DRONE_MATERIAL_ROTOR);
+				if (!part) {
+					return;
+				}
+				part->transform.position =
+					rg_v3(hub.x + cosf(phase) * reach, hub.y + RG_DRONE_BLADE_LIFT,
+					      hub.z + sinf(phase) * reach);
+				part->transform.rotation = rg_quat_mul(rotation, washout);
+				part->size = rg_v3(outer * 0.5f, thick, chord);
+				part->rotor = (int8_t)index;
 			}
-			part->transform.position = rg_v3(
-				hub.x + cosf(phase) * (inner + outer * 0.5f),
-				hub.y + RG_DRONE_BLADE_LIFT,
-				hub.z + sinf(phase) * (inner + outer * 0.5f));
-			part->transform.rotation = rotation;
-			part->size = rg_v3(outer, RG_DRONE_BLADE_THICKNESS,
-					   RG_DRONE_BLADE_CHORD * 0.74f);
-			part->rotor = (int8_t)index;
 
 			/* Blade root: a thicker shank where it leaves the hub, which reads as a
 			   bolted joint instead of a stick laid across a can. */

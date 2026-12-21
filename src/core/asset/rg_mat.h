@@ -104,6 +104,15 @@ typedef struct {
  * `tile_metres` is the world size one UV repeat covers. It is what keeps a pebble
  * a pebble: the generator derives its normal gain from it, so the same descriptor
  * at 0.6 m and at 2 m produces the same surface, not the same picture.
+ *
+ * The division of labour, learned the hard way in #87 and #99: the family owns
+ * physical amplitude -- how deep a hide's scales are in millimetres, where a pore
+ * sits on the roughness axis -- because that is what the material *is*. The
+ * descriptor owns scale, because scale is what the use needs, and a face and a
+ * wall are the same skin at different `tile_metres`. Hide needed its family
+ * changed: its relief was wrong at every scale. Skin needed only its descriptor:
+ * the physics was right and the tile was coarse. Reaching for the wrong one is a
+ * wasted capture, so ask which of the two the frame is complaining about.
  */
 typedef struct {
 	rg_mat_family family;
