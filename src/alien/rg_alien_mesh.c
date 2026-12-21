@@ -642,7 +642,12 @@ static void emit_head(mesh_builder *builder, const rg_alien_genome *genome,
 		float skull = rg_clamp01((t - 0.14f) / 0.86f);
 		rg_vec3 start = rg_v3(neck.x, neck.y, neck.z);
 		float start_radius = neck_radius * 1.02f;
-		rg_vec3 centre = rg_v3(head.x, head.y + radius * 0.10f * sinf(skull * RG_PI),
+		/* The snout runs out low rather than curling up: a skull whose tip
+		 * rises leaves the jaw hanging under it as a plank, and the mouth line
+		 * never closes. */
+		rg_vec3 centre = rg_v3(head.x,
+				      head.y + radius * 0.10f * sinf(skull * RG_PI) -
+					      radius * 0.30f * skull,
 				      head.z - length * skull + radius * 0.9f);
 
 		memset(&sections[i], 0, sizeof(sections[i]));
@@ -669,18 +674,31 @@ static void emit_head(mesh_builder *builder, const rg_alien_genome *genome,
 
 		/* The lower jaw spans most of the snout and starts back inside the
 		 * skull: a narrow cone under the chin reads as an open mouth with no
-		 * hinge, and its rear cap leaves a seam across the throat. */
+		 * hinge, and its rear cap leaves a seam across the throat. It follows
+		 * the skull's own underside rather than a fixed drop — a lower jaw that
+		 * hangs on its own line reads as a plank bolted under the snout, and one
+		 * that lies flush reads as no mouth at all. */
 		for (uint32_t i = 0; i < 4; i++) {
 			float t = (float)i / 3.0f;
+			float z = rg_lerp_f(head.z - radius * 0.10f, head.z - length * 0.72f, t);
+			float underside = head.y;
+			uint32_t nearest = 0u;
+
+			for (uint32_t k = 0; k < 8u; k++) {
+				if (k == 0u ||
+				    fabsf(sections[k].centre.z - z) <
+					    fabsf(sections[nearest].centre.z - z)) {
+					nearest = k;
+				}
+			}
+			underside = sections[nearest].centre.y - sections[nearest].ry * 0.62f;
+
 			memset(&jaw_sections[i], 0, sizeof(jaw_sections[i]));
-			jaw_sections[i].centre =
-				rg_v3(jaw.x, jaw.y - jaw_radius * 0.16f * t * t,
-				      rg_lerp_f(head.z - radius * 0.10f,
-						head.z - length * 0.62f, t));
+			jaw_sections[i].centre = rg_v3(jaw.x, underside - radius * 0.04f, z);
 			jaw_sections[i].side = rg_v3(1.0f, 0.0f, 0.0f);
 			jaw_sections[i].up = rg_v3(0.0f, 1.0f, 0.0f);
-			jaw_sections[i].rx = rg_lerp_f(radius * 0.86f, radius * 0.30f, t);
-			jaw_sections[i].ry = rg_lerp_f(radius * 0.40f, radius * 0.16f, t);
+			jaw_sections[i].rx = rg_lerp_f(jaw_radius * 1.90f, jaw_radius * 0.62f, t);
+			jaw_sections[i].ry = rg_lerp_f(jaw_radius * 0.62f, jaw_radius * 0.24f, t);
 			jaw_sections[i].skin = skin_one(skeleton->jaw_joint);
 			jaw_sections[i].u_base = 0.30f;
 			jaw_sections[i].v = t * 0.1f;
