@@ -105,6 +105,25 @@ typedef struct {
  * a pebble: the generator derives its normal gain from it, so the same descriptor
  * at 0.6 m and at 2 m produces the same surface, not the same picture.
  *
+ * Choose it from the size of the feature you want to *see* on that part, never
+ * from the part's own size and never from the family default out of habit. What
+ * goes wrong when it is wrong is not a generator defect and is routinely misread
+ * as one, so know both signs:
+ *
+ *   - a coarse black-and-white checker, or a plain noise field, where you expected
+ *     machining or weave: the tile is small for the part, and the family's micro
+ *     pattern is being resolved as high-contrast blocks. Measured on the drone,
+ *     which tried 0.4 m and below on parts a few centimetres across; 0.5-1.3 m
+ *     turned the same geometry into machining and weave.
+ *   - long strokes or blobs that read as the wrong *finish* rather than the wrong
+ *     scale -- brush marks across a sprayed panel -- the tile is large enough that
+ *     a directional macro band is being resolved as a pattern in its own right.
+ *     That one is a family question, not a tile question: see sprayed paint.
+ *
+ * Between them sits a wide band where the surface is simply correct, so pick the
+ * tile for the feature and then look at a 1:1 crop. No statistic in this file can
+ * see either failure; the renderer is the only instrument that can.
+ *
  * The division of labour, learned the hard way in #87 and #99: the family owns
  * physical amplitude -- how deep a hide's scales are in millimetres, where a pore
  * sits on the roughness axis -- because that is what the material *is*. The
