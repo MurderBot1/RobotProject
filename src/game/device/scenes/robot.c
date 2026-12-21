@@ -91,10 +91,10 @@ typedef struct {
 
 static const robot_material_surface robot_material_surfaces[RG_ROBOT_MAT_COUNT] = {
 	{ RG_MAT_PAINTED_METAL, 1.35f, 0x51c0u },  /* hull */
-	{ RG_MAT_MACHINED_METAL, 0.22f, 0x51c1u }, /* actuator */
-	{ RG_MAT_GUNMETAL, 0.24f, 0x51c2u },	   /* weapon */
+	{ RG_MAT_MACHINED_METAL, 1.25f, 0x51c1u }, /* actuator */
+	{ RG_MAT_GUNMETAL, 1.30f, 0x51c2u },	   /* weapon */
 	{ RG_MAT_FAMILY_COUNT, 0.0f, 0u },	   /* emitter: a level, not a surface */
-	{ RG_MAT_ANODISED, 0.20f, 0x51c3u },	   /* trim */
+	{ RG_MAT_ANODISED, 1.20f, 0x51c3u },	   /* trim */
 	{ RG_MAT_FAMILY_COUNT, 0.0f, 0u },	   /* glass: transparent, no family */
 };
 
