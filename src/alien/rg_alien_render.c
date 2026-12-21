@@ -43,6 +43,7 @@ struct rg_alien_render {
 	rg_alien_mesh eye_sources[RG_ALIEN_SPECIES_COUNT][RG_ALIEN_MORPH_VARIANTS];
 	bool eye_ready[RG_ALIEN_SPECIES_COUNT][RG_ALIEN_MORPH_VARIANTS];
 	rg_alien_maps maps[RG_ALIEN_SPECIES_COUNT];
+	rg_alien_maps eye_maps[RG_ALIEN_SPECIES_COUNT];
 	/* The generated meshes live in the caller's arena; the descriptor structs are
 	 * kept here so the pointers into that arena stay valid. */
 	rg_alien_mesh sources[RG_ALIEN_SPECIES_COUNT][RG_ALIEN_MORPH_VARIANTS];
@@ -140,17 +141,40 @@ rg_alien_render *rg_alien_render_create(rg_gfx *gfx, rg_arena *arena, uint32_t c
 		render->materials[species] = rg_gfx_material_create(gfx, &desc);
 
 		/* The eye is the one place the hide is wrong: a lens is dark and wet, and
-		 * the contrast against the scaled rim is what makes the socket read. */
-		desc.albedo = flat_normal;
-		desc.normal = flat_normal;
-		desc.orm = flat_normal;
-		desc.albedo_tint = rg_v4(0.04f, 0.045f, 0.06f, 1.0f);
-		desc.roughness = 0.16f;
-		desc.metallic = 0.20f;
-		desc.normal_strength = 0.2f;
-		desc.emissive = surface.glow * 0.05f;
-		desc.debug_name = "alien eye";
-		render->eye_materials[species] = rg_gfx_material_create(gfx, &desc);
+		 * the contrast against the scaled rim is what makes the socket read. The
+		 * glass family carries its own tight highlight, which no tint of a hide
+		 * imitates. Tiled from the feature wanted on an eye a few centimetres
+		 * across, so the fine scratches do not alias into a checker. */
+		{
+			float eye_tile = 0.40f;
+
+			if (rg_alien_maps_build_eye(gfx, eye_tile, 256u,
+						    &render->eye_maps[species])) {
+				desc.albedo = render->eye_maps[species].albedo;
+				desc.normal = render->eye_maps[species].normal;
+				desc.orm = render->eye_maps[species].orm;
+				desc.albedo_tint = rg_v4(1.0f, 1.0f, 1.0f, 1.0f);
+				desc.roughness = 1.0f;
+				desc.metallic = 1.0f;
+				desc.normal_strength = 0.6f;
+				desc.world_uv_scale = 1.0f / eye_tile;
+				rg_diag_log("alien eye: glass family, tile %.2f m, species %u",
+					    (double)eye_tile, species);
+			} else {
+				desc.albedo = flat_normal;
+				desc.normal = flat_normal;
+				desc.orm = flat_normal;
+				desc.albedo_tint = rg_v4(0.04f, 0.045f, 0.06f, 1.0f);
+				desc.roughness = 0.16f;
+				desc.metallic = 0.20f;
+				desc.normal_strength = 0.2f;
+				rg_diag_log("alien eye: FALLBACK tinted hide, species %u",
+					    species);
+			}
+			desc.emissive = surface.glow * 0.05f;
+			desc.debug_name = "alien eye";
+			render->eye_materials[species] = rg_gfx_material_create(gfx, &desc);
+		}
 
 		for (uint32_t variant = 0; variant < RG_ALIEN_MORPH_VARIANTS; variant++) {
 			rg_alien_mesh *mesh = &render->sources[species][variant];
@@ -215,6 +239,7 @@ void rg_alien_render_destroy(rg_gfx *gfx, rg_alien_render *render)
 			rg_gfx_material_destroy(gfx, render->eye_materials[species]);
 		}
 		rg_alien_maps_destroy(gfx, &render->maps[species]);
+		rg_alien_maps_destroy(gfx, &render->eye_maps[species]);
 	}
 	free(render);
 }

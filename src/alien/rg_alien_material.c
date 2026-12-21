@@ -305,6 +305,55 @@ bool rg_alien_maps_build_hide(rg_gfx *gfx, const rg_alien_surface *surface, floa
 	return built;
 }
 
+bool rg_alien_maps_build_eye(rg_gfx *gfx, float tile_metres, uint32_t resolution,
+			     rg_alien_maps *out)
+{
+	rg_mat_desc desc;
+	rg_mat_maps maps;
+	rg_arena arena;
+	rg_texture_desc texture_desc;
+	uint32_t size;
+	bool built = false;
+
+	if (!gfx || !out) {
+		return false;
+	}
+	size = resolution < 64u ? 64u : (resolution > 512u ? 512u : resolution);
+	memset(out, 0, sizeof(*out));
+	if (!rg_arena_create(&arena, 256u * RG_MIB, "alien eye maps")) {
+		return false;
+	}
+	rg_mat_desc_default(RG_MAT_GLASS, &desc);
+	desc.seed = 7331u;
+	desc.tint = rg_v3(0.06f, 0.07f, 0.10f);
+	desc.accent = rg_v3(0.30f, 0.34f, 0.42f);
+	desc.tile_metres = tile_metres > 0.05f ? tile_metres : 0.4f;
+	if (rg_mat_generate(&desc, size, &maps, &arena)) {
+		memset(&texture_desc, 0, sizeof(texture_desc));
+		texture_desc.width = maps.size;
+		texture_desc.height = maps.size;
+		texture_desc.generate_mips = true;
+		texture_desc.repeat = true;
+		texture_desc.format = RG_TEXTURE_RGBA8_SRGB;
+		texture_desc.debug_name = "alien eye albedo";
+		out->albedo = rg_gfx_texture_create(gfx, &texture_desc, maps.albedo, 0u);
+		texture_desc.format = RG_TEXTURE_RGBA8;
+		texture_desc.debug_name = "alien eye normal";
+		out->normal = rg_gfx_texture_create(gfx, &texture_desc, maps.normal, 0u);
+		texture_desc.debug_name = "alien eye orm";
+		out->orm = rg_gfx_texture_create(gfx, &texture_desc, maps.orm, 0u);
+		built = out->albedo != RG_TEXTURE_NONE && out->normal != RG_TEXTURE_NONE &&
+			out->orm != RG_TEXTURE_NONE;
+	}
+	rg_arena_release(&arena);
+	if (!built) {
+		out->albedo = RG_TEXTURE_NONE;
+		out->normal = RG_TEXTURE_NONE;
+		out->orm = RG_TEXTURE_NONE;
+	}
+	return built;
+}
+
 void rg_alien_maps_destroy(rg_gfx *gfx, rg_alien_maps *maps)
 {
 	if (!gfx || !maps) {
