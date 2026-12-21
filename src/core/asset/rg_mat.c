@@ -78,6 +78,12 @@ static const mat_family_def g_family[RG_MAT_FAMILY_COUNT] = {
 			  0.52f, 0.0f, 0.0007f, 0.70f, 2.0f, 2u, 20u, 260u, true },
 	[RG_MAT_CLOTH] = { "cloth", { 0.30f, 0.32f, 0.28f }, { 0.20f, 0.21f, 0.19f }, 0.40f, 0.10f,
 			   0.90f, 0.0f, 0.0014f, 0.55f, 2.5f, 3u, 30u, 240u, true },
+	/* Sprayed is not a tint of brushed: it is a different response. Rougher, softer
+	   relief and no directional band, because the one thing a sprayed panel must not
+	   do is show a toolpath. */
+	[RG_MAT_SPRAYED_PAINT] = { "sprayed_paint", { 0.36f, 0.40f, 0.35f },
+				   { 0.42f, 0.43f, 0.44f }, 1.10f, 0.20f, 0.56f, 0.0f, 0.0012f,
+				   0.40f, 0.40f, 3u, 24u, 180u, true },
 };
 
 /* One texel of the pattern field. Roughness and metallic are bytes because the
@@ -598,6 +604,51 @@ static void mat_glass_field(const mat_ctx *c, float u, float v, mat_texel *t)
 	t->micro = mat_byte(smear * 0.5f + 0.5f);
 }
 
+/* --- sprayed paint ---------------------------------------------------------
+ *
+ * The other kind of painted surface: a panel that came out of a gun, not a plate
+ * that went under a brush. Everything here is isotropic on purpose. Painted metal
+ * carries a directional stack because a brushed plate has one, and at a panel-sized
+ * tile that stack stops being a finish and becomes brush marks across the part --
+ * which is why this family exists rather than another wear value.
+ *
+ * The coat is continuous with a fine orange peel, and wear arrives as a few
+ * clusters where the panel has been knocked rather than as dither over the whole
+ * surface. Edge wear -- the chips at fasteners and corners that sell a sprayed
+ * panel -- needs the geometry, and this generator cannot see it: a scene sets
+ * `wear` and, where it has an edge mask, drives it from that. A sprayed panel is
+ * intact almost everywhere, so leaving `wear` alone is a better default here than
+ * anywhere else in this file.
+ */
+static void mat_spray_field(const mat_ctx *c, float u, float v, mat_texel *t)
+{
+	float macro = mat_noise(c, u, v, c->def->macro_cycles, 3, 21u);
+	float peel = mat_noise(c, u, v, c->def->meso_cycles, 3, 22u);
+	float grit = mat_noise(c, u, v, c->def->micro_cycles, 2, 23u) * 0.5f + 0.5f;
+	/* Chips come from a large-scale patch mask crossed with a fine threshold, so
+	 * they arrive in a few places a panel could plausibly have been knocked. */
+	float patch = mat_noise(c, u, v, c->def->macro_cycles * 2u, 3, 24u) * 0.5f + 0.5f;
+	float chip = mat_noise(c, u, v, c->def->meso_cycles, 3, 25u) * 0.5f + 0.5f;
+	float patch_mask = rg_smoothstep_f(0.54f, 0.74f, patch);
+	float wear_threshold = 0.94f - 0.30f * c->wear;
+	float chip_amount =
+		rg_smoothstep_f(wear_threshold, wear_threshold + 0.06f, chip) * patch_mask;
+	float wear = rg_clamp01(chip_amount);
+
+	t->height = 0.55f + macro * 0.030f * c->bands.weight[RG_MAT_BAND_MACRO] +
+		    peel * 0.045f * c->detail * c->bands.weight[RG_MAT_BAND_MESO] +
+		    grit * 0.015f * c->detail * c->bands.weight[RG_MAT_BAND_MICRO];
+	t->height = rg_clamp01(t->height - wear * 0.08f);
+	t->roughness = mat_byte(rg_clamp01(c->def->roughness + peel * 0.035f + grit * 0.030f -
+					   wear * 0.18f));
+	t->metallic = mat_byte(wear);
+	t->cavity = mat_byte(rg_clamp01(1.0f - rg_max_f(0.0f, -peel) * 0.10f));
+	t->tone = mat_byte(macro * 0.35f + 0.5f);
+	t->wear = mat_byte(wear);
+	t->emissive = 0u;
+	t->micro = mat_byte(grit);
+}
+
 static void mat_field(const mat_ctx *c, float u, float v, mat_texel *t)
 {
 	switch (c->desc->family) {
@@ -633,6 +684,9 @@ static void mat_field(const mat_ctx *c, float u, float v, mat_texel *t)
 		break;
 	case RG_MAT_GLASS:
 		mat_glass_field(c, u, v, t);
+		break;
+	case RG_MAT_SPRAYED_PAINT:
+		mat_spray_field(c, u, v, t);
 		break;
 	default:
 		memset(t, 0, sizeof(*t));
@@ -747,6 +801,14 @@ static void mat_palette(const mat_ctx *c, const mat_texel *t, rg_vec3 *out_colou
 
 		colour = rg_v3_lerp(c->tint, c->accent, 0.10f + 0.25f * smudge);
 		colour = rg_v3_scale(colour, 0.95f + 0.10f * smudge);
+		break;
+	}
+	case RG_MAT_SPRAYED_PAINT: {
+		/* A flat coat with an even film: the tone barely moves across a panel, and
+		 * colour only changes where the coat has chipped to the primer's metal. */
+		colour = rg_v3_scale(c->tint, 0.97f + 0.07f * tone);
+		colour = rg_v3_lerp(colour, c->accent, wear);
+		colour = rg_v3_scale(colour, 0.96f + 0.05f * cavity);
 		break;
 	}
 	case RG_MAT_ROCK: {

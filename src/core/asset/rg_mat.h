@@ -75,6 +75,10 @@ typedef enum {
 	RG_MAT_HIDE,
 	RG_MAT_SKIN,
 	RG_MAT_CLOTH,
+	/* Appended rather than grouped with the other painted surfaces, so no existing
+	 * value moves and nothing that stores a family by number can be repointed at a
+	 * different material by a new entry. */
+	RG_MAT_SPRAYED_PAINT,
 	RG_MAT_FAMILY_COUNT
 } rg_mat_family;
 
