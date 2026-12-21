@@ -1205,14 +1205,24 @@ rg_game *rg_demo_create(void *native_window, const rg_game_config *config)
 			game->mixer = rg_audio_mixer(game->audio);
 			game->has_audio = true;
 
-			tone = rg_synth_patch_tone(440.0f, 0.20f, 0.9f);
-			rg_mixer_play(game->mixer, &tone, RG_BUS_SFX, rg_v3(0.0f, 0.0f, 0.0f), false);
+			if (config->muted) {
+				/* Capture runs and crew launches must not make a sound on the
+				   owner's machine. The device and mixer still exist, so the audio
+				   path is exercised, but the master bus is locked at zero and no
+				   voice is started. */
+				rg_mixer_lock_mute(game->mixer);
+				rg_diag_log("demo: audio muted, master bus locked at zero");
+			} else {
+				tone = rg_synth_patch_tone(440.0f, 0.20f, 0.9f);
+				rg_mixer_play(game->mixer, &tone, RG_BUS_SFX, rg_v3(0.0f, 0.0f, 0.0f),
+					      false);
 
-			wind = rg_synth_patch_wind(0.32f);
-			game->ambient_voice = rg_mixer_play(game->mixer, &wind, RG_BUS_AMBIENT,
-							   rg_v3(0.0f, 0.0f, 0.0f), false);
-			rg_diag_log("demo: audio running at %u Hz, test tone and wind voices live",
-				    rg_audio_sample_rate(game->audio));
+				wind = rg_synth_patch_wind(0.32f);
+				game->ambient_voice = rg_mixer_play(game->mixer, &wind, RG_BUS_AMBIENT,
+								   rg_v3(0.0f, 0.0f, 0.0f), false);
+				rg_diag_log("demo: audio running at %u Hz, test tone and wind voices live",
+					    rg_audio_sample_rate(game->audio));
+			}
 		} else {
 			rg_diag_log("demo: audio unavailable, continuing silently");
 			game->has_audio = false;
