@@ -123,6 +123,7 @@ void rg_demo_scene_aim(rg_gfx_frame *frame, rg_vec3 eye, rg_vec3 look, float fov
 /* Puts the camera on the highest ground within `radius` of (x, z), looking along
    `azimuth_deg` at `pitch_deg`: a foreground slope, a valley and a sky, without
    hard-coding a place on a planet that is generated. */
+void rg_demo_scene_aim_world(rg_gfx_frame *frame, rg_vec3 eye, rg_vec3 look, float fov_deg);
 void rg_demo_scene_aim_ridge(rg_gfx_frame *frame, float x, float z, float radius,
 			     float eye_height, float azimuth_deg, float pitch_deg,
 			     float fov_deg);
@@ -158,5 +159,8 @@ rg_component_type rg_demo_renderable_type(void);
 /* Content the demo owns, for the scenes that show it. */
 void rg_demo_spawn_aliens(void);
 void rg_demo_spawn_drone(void);
+/* Where the showcase airframe currently sits, so a scene camera can be framed on
+   it instead of on a hard-coded world point. */
+rg_vec3 rg_demo_drone_origin(void);
 
 #endif

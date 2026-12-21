@@ -290,6 +290,28 @@ static uint32_t entry_claim(rg_assets *assets)
 	return UINT32_MAX;
 }
 
+/* The mesh for a chunk is generated from these params, and every query about the
+   ground goes through rg_terrain_height. The two structs are deliberately the
+   same seven fields in the same order: base_height was the one this copy missed,
+   which built every chunk mesh against a field based at zero. Keep the list
+   explicit so a field added to one struct cannot be silently dropped here. */
+void rg_terrain_params_from_chunk(const rg_terrain_chunk_desc *chunk,
+				  rg_terrain_params *out)
+{
+	if (!chunk || !out) {
+		return;
+	}
+
+	memset(out, 0, sizeof *out);
+	out->seed = chunk->seed;
+	out->amplitude = chunk->amplitude;
+	out->frequency = chunk->frequency;
+	out->octaves = chunk->octaves;
+	out->ridged_mix = chunk->ridged_mix;
+	out->warp = chunk->warp;
+	out->base_height = chunk->base_height;
+}
+
 static void asset_generate_job(void *data)
 {
 	rg_asset_job *job = (rg_asset_job *)data;
@@ -305,13 +327,7 @@ static void asset_generate_job(void *data)
 		rg_terrain_params params;
 		const rg_terrain_chunk_desc *chunk = &entry->descriptor.terrain;
 
-		memset(&params, 0, sizeof(params));
-		params.seed = chunk->seed;
-		params.amplitude = chunk->amplitude;
-		params.frequency = chunk->frequency;
-		params.octaves = chunk->octaves;
-		params.ridged_mix = chunk->ridged_mix;
-		params.warp = chunk->warp;
+		rg_terrain_params_from_chunk(chunk, &params);
 		ok = rg_mesh_generate_terrain_chunk(chunk, &params, &entry->mesh, &entry->arena);
 		break;
 	}

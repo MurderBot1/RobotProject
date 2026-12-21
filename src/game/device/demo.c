@@ -12,6 +12,7 @@
 #include "rg_input.h"
 #include "rg_job.h"
 #include "rg_math.h"
+#include "rg_mat.h"
 #include "rg_noise.h"
 #include "rg_drone.h"
 #include "rg_drone_mesh.h"
@@ -310,6 +311,17 @@ void rg_demo_scene_aim(rg_gfx_frame *frame, rg_vec3 eye, rg_vec3 look, float fov
 	ground_eye = rg_v3(eye.x, terrain_at(g_demo, eye.x, eye.z) + eye.y, eye.z);
 	ground_look = rg_v3(look.x, terrain_at(g_demo, look.x, look.z) + look.y, look.z);
 	scene_aim_view(frame, ground_eye, ground_look, fov_deg);
+}
+
+/* The same aim, with eye and look given as absolute world points. A camera framed
+   on something that is itself positioned in the world needs this: the terrain-
+   relative form would add the ground height to a height that already includes it. */
+void rg_demo_scene_aim_world(rg_gfx_frame *frame, rg_vec3 eye, rg_vec3 look, float fov_deg)
+{
+	if (!frame || !g_demo) {
+		return;
+	}
+	scene_aim_view(frame, eye, look, fov_deg);
 }
 
 void rg_demo_scene_aim_ridge(rg_gfx_frame *frame, float x, float z, float radius,
@@ -707,13 +719,15 @@ static void spawn_scenery(rg_game *game)
    space and rebuilt from state, so the showcase is nine entities - one per material
    slot - sharing one transform. Static buffers: the mesh is a few tens of thousands
    of vertices and this runs once at scene build. */
-#define DEMO_DRONE_HEIGHT 3.0f
+#define DEMO_DRONE_HEIGHT 14.0f
 
 typedef struct {
 	bool ready;
+	bool materials_ready;
 	rg_drone drone;
 	rg_mesh meshes[RG_DRONE_MATERIAL_COUNT];
 	rg_material materials[RG_DRONE_MATERIAL_COUNT];
+	rg_entity entities[RG_DRONE_MATERIAL_COUNT];
 } rg_drone_showcase;
 
 static rg_drone_showcase g_drone;
@@ -721,27 +735,80 @@ static rg_vertex g_drone_vertices[RG_DRONE_MESH_MAX_VERTICES];
 static uint32_t g_drone_indices[RG_DRONE_MESH_MAX_INDICES];
 static rg_drone_mesh g_drone_mesh;
 
-static void drone_material(rg_game *game, uint32_t slot, rg_vec4 tint, float roughness,
-			   float metallic, float emissive)
+#define DRONE_MAT_TEX 512u
+
+static rg_texture drone_upload_map(rg_gfx *gfx, const uint8_t *pixels, uint32_t size, bool srgb,
+				   const char *name)
 {
+	rg_texture_desc desc;
+
+	memset(&desc, 0, sizeof desc);
+	desc.width = size;
+	desc.height = size;
+	desc.format = srgb ? RG_TEXTURE_RGBA8_SRGB : RG_TEXTURE_RGBA8;
+	desc.generate_mips = true;
+	desc.repeat = true;
+	desc.debug_name = name;
+	return rg_gfx_texture_create(gfx, &desc, pixels, 1u);
+}
+
+/* One slot from the shared material library: a family, a seed, the colour the part is
+ * painted and how worn it is. Triplanar projection means the generated part list needs
+ * no UV layout at all, which is why it is the right path for hard-surface geometry built
+ * from primitives. The library's ORM pack already carries the family's roughness and
+ * metalness, so the material multiplies them by one rather than restating them. */
+static void drone_material(rg_game *game, rg_arena *arena, uint32_t slot,
+			   rg_mat_family family, uint32_t seed, rg_vec3 tint, rg_vec3 accent,
+			   float tile_metres, float wear, float emissive)
+{
+	rg_mat_desc mat;
+	rg_mat_maps maps;
 	rg_material_desc desc;
+
+	rg_mat_desc_default(family, &mat);
+	mat.seed = seed;
+	mat.tint = tint;
+	mat.accent = accent;
+	mat.tile_metres = tile_metres;
+	mat.wear = wear;
+	mat.emissive = emissive;
+	if (!rg_mat_generate(&mat, DRONE_MAT_TEX, &maps, arena)) {
+		rg_diag_log("demo: drone material %s failed to generate",
+			    rg_mat_family_name(family));
+		return;
+	}
 
 	memset(&desc, 0, sizeof desc);
 	desc.shader = RG_SHADER_STANDARD;
-	desc.albedo = RG_TEXTURE_NONE;
-	desc.normal = RG_TEXTURE_NONE;
-	desc.orm = game->tex_orm;
-	desc.albedo_tint = tint;
+	desc.albedo = drone_upload_map(game->gfx, maps.albedo, maps.size, true, "drone albedo");
+	desc.normal = drone_upload_map(game->gfx, maps.normal, maps.size, false, "drone normal");
+	desc.orm = drone_upload_map(game->gfx, maps.orm, maps.size, false, "drone orm");
+	desc.albedo_tint = rg_v4(1.0f, 1.0f, 1.0f, 1.0f);
 	desc.uv_scale = rg_v2(1.0f, 1.0f);
-	desc.roughness = roughness;
-	desc.metallic = metallic;
+	desc.roughness = 1.0f;
+	desc.metallic = 1.0f;
 	desc.normal_strength = 1.0f;
 	desc.emissive = emissive;
 	desc.opacity = 1.0f;
-	desc.casts_shadow = 1;
-	desc.receives_shadow = 1;
-	desc.debug_name = "drone_slot";
+	desc.casts_shadow = 1u;
+	desc.receives_shadow = 1u;
+	desc.projection = RG_MATERIAL_PROJECTION_TRIPLANAR;
+	desc.world_uv_scale = 1.0f / (tile_metres > 0.0f ? tile_metres : 1.0f);
+	desc.projection_sharpness = 8.0f;
+	desc.slope_blend = 0.8f;
+	desc.debug_name = rg_mat_family_name(family);
 	g_drone.materials[slot] = rg_gfx_material_create(game->gfx, &desc);
+}
+
+/* Clear of the anchor props and the material fixture the demo keeps around the
+   world origin, so the airframe is judged against open terrain. */
+#define DEMO_DRONE_ORIGIN_X 42.0f
+
+static rg_vec3 g_drone_origin;
+
+rg_vec3 rg_demo_drone_origin(void)
+{
+	return g_drone_origin;
 }
 
 static void spawn_drone_showcase(rg_game *game)
@@ -750,11 +817,12 @@ static void spawn_drone_showcase(rg_game *game)
 	rg_vec3 origin;
 	uint32_t slot;
 
-	if (g_drone.ready) {
-		return;
-	}
-
-	origin = rg_v3(0.0f, terrain_at(game, 0.0f, 0.0f) + DEMO_DRONE_HEIGHT, 0.0f);
+	/* A scene reset clears the world, so the airframe is respawned per reset. Only the
+	   generated materials are kept: nine 512-square sets are too expensive to rebuild
+	   for every scene. */
+	origin = rg_v3(DEMO_DRONE_ORIGIN_X, terrain_at(game, DEMO_DRONE_ORIGIN_X, 0.0f) + DEMO_DRONE_HEIGHT,
+		       0.0f);
+	g_drone_origin = origin;
 	rg_drone_init(&g_drone.drone, &config, origin, 0.55f);
 	rg_drone_set_modules(&g_drone.drone, RG_DRONE_MODULE_SCANNER | RG_DRONE_MODULE_TURRET);
 	for (slot = 0; slot < RG_DRONE_ROTOR_COUNT; ++slot) {
@@ -768,31 +836,55 @@ static void spawn_drone_showcase(rg_game *game)
 		rg_diag_log("demo: drone mesh did not fit its buffers");
 		return;
 	}
-	rg_diag_log("demo: drone mesh %u triangles, %u vertices, origin y=%f, terrain y=%f",
-		    g_drone_mesh.triangles, g_drone_mesh.vertex_count, origin.y,
-		    terrain_at(game, 0.0f, 0.0f));
+	rg_diag_log("demo: drone mesh %u triangles, %u vertices, origin=(%f %f %f), terrain y=%f",
+		    g_drone_mesh.triangles, g_drone_mesh.vertex_count, origin.x, origin.y,
+		    origin.z, terrain_at(game, DEMO_DRONE_ORIGIN_X, 0.0f));
 
 	/* Materials, judged in the real renderer: a warm gunmetal shell so the blue sky
 	   does not turn the airframe pale blue, one saturated accent that is paint rather
 	   than plastic, bare alloy for the machined parts and near-black for the weapon. */
-	drone_material(game, RG_DRONE_MATERIAL_HULL, rg_v4(0.235f, 0.225f, 0.205f, 1.0f), 0.58f, 0.0f,
-		       0.0f);
-	drone_material(game, RG_DRONE_MATERIAL_PAINT, rg_v4(0.50f, 0.175f, 0.02f, 1.0f), 0.50f, 0.0f,
-		       0.0f);
-	drone_material(game, RG_DRONE_MATERIAL_ARM, rg_v4(0.115f, 0.115f, 0.11f, 1.0f), 0.46f, 0.25f,
-		       0.0f);
-	drone_material(game, RG_DRONE_MATERIAL_ALLOY, rg_v4(0.58f, 0.59f, 0.60f, 1.0f), 0.26f, 1.0f,
-		       0.0f);
-	drone_material(game, RG_DRONE_MATERIAL_ROTOR, rg_v4(0.045f, 0.045f, 0.05f, 1.0f), 0.50f, 0.15f,
-		       0.0f);
-	drone_material(game, RG_DRONE_MATERIAL_LENS, rg_v4(0.012f, 0.03f, 0.05f, 1.0f), 0.04f, 0.75f,
-		       0.0f);
-	drone_material(game, RG_DRONE_MATERIAL_TURRET, rg_v4(0.075f, 0.075f, 0.075f, 1.0f), 0.44f, 0.30f,
-		       0.0f);
-	drone_material(game, RG_DRONE_MATERIAL_RUBBER, rg_v4(0.03f, 0.03f, 0.032f, 1.0f), 0.90f, 0.0f,
-		       0.0f);
-	drone_material(game, RG_DRONE_MATERIAL_GLOW, rg_v4(1.0f, 0.30f, 0.04f, 1.0f), 0.35f, 0.0f,
-		       8.0f);
+	if (!g_drone.materials_ready) {
+		rg_arena arena;
+
+		if (!rg_arena_create(&arena, 160u * 1024u * 1024u, "drone materials")) {
+			rg_diag_log("demo: drone materials arena refused");
+			return;
+		}
+		/* One family per surface, so the roughness band, the metalness and the relief
+		   come from the family that is supposed to own them; tint, wear and tile size
+		   only say which alloy or which paint. The indicator stays painted metal with
+		   an emissive level, because an emitter is a level rather than a surface. */
+		drone_material(game, &arena, RG_DRONE_MATERIAL_HULL, RG_MAT_PAINTED_METAL, 7u,
+			       rg_v3(0.235f, 0.240f, 0.230f), rg_v3(0.36f, 0.37f, 0.38f), 1.20f,
+			       0.35f, 0.0f);
+		drone_material(game, &arena, RG_DRONE_MATERIAL_PAINT, RG_MAT_PAINTED_METAL, 11u,
+			       rg_v3(0.60f, 0.235f, 0.045f), rg_v3(0.30f, 0.30f, 0.31f), 0.90f,
+			       0.50f, 0.0f);
+		drone_material(game, &arena, RG_DRONE_MATERIAL_ARM, RG_MAT_ANODISED, 13u,
+			       rg_v3(0.105f, 0.108f, 0.112f), rg_v3(0.30f, 0.31f, 0.32f), 0.80f,
+			       0.25f, 0.0f);
+		drone_material(game, &arena, RG_DRONE_MATERIAL_ALLOY, RG_MAT_MACHINED_METAL, 17u,
+			       rg_v3(0.42f, 0.43f, 0.44f), rg_v3(0.34f, 0.35f, 0.36f), 1.30f, 0.15f,
+			       0.0f);
+		drone_material(game, &arena, RG_DRONE_MATERIAL_ROTOR, RG_MAT_CARBON, 19u,
+			       rg_v3(0.050f, 0.052f, 0.055f), rg_v3(0.16f, 0.16f, 0.17f), 0.95f,
+			       0.10f, 0.0f);
+		drone_material(game, &arena, RG_DRONE_MATERIAL_LENS, RG_MAT_GLASS, 23u,
+			       rg_v3(0.030f, 0.034f, 0.040f), rg_v3(0.55f, 0.62f, 0.68f), 0.50f,
+			       0.0f, 0.0f);
+		drone_material(game, &arena, RG_DRONE_MATERIAL_TURRET, RG_MAT_GUNMETAL, 29u,
+			       rg_v3(0.075f, 0.077f, 0.080f), rg_v3(0.28f, 0.29f, 0.30f), 0.90f,
+			       0.40f, 0.0f);
+		drone_material(game, &arena, RG_DRONE_MATERIAL_RUBBER, RG_MAT_RUBBER, 31u,
+			       rg_v3(0.055f, 0.055f, 0.057f), rg_v3(0.12f, 0.12f, 0.12f), 0.40f,
+			       0.30f, 0.0f);
+		drone_material(game, &arena, RG_DRONE_MATERIAL_GLOW, RG_MAT_PAINTED_METAL, 37u,
+			       rg_v3(0.90f, 0.30f, 0.05f), rg_v3(0.55f, 0.18f, 0.03f), 0.30f, 0.0f,
+			       1.0f);
+		rg_arena_release(&arena);
+		g_drone.materials_ready = true;
+		rg_diag_log("demo: drone materials generated from the library");
+	}
 
 	for (slot = 0; slot < RG_DRONE_MATERIAL_COUNT; ++slot) {
 		const rg_drone_mesh_slot *part = &g_drone_mesh.slots[slot];
@@ -825,6 +917,7 @@ static void spawn_drone_showcase(rg_game *game)
 		renderable->mesh = g_drone.meshes[slot];
 		renderable->material = g_drone.materials[slot];
 		renderable->visible = 1;
+		g_drone.entities[slot] = entity;
 	}
 
 	/* The demo composes world transforms once, at the end of spawn_scenery; the
@@ -1273,6 +1366,110 @@ static void base_frame_params(rg_gfx_frame_params *params)
 	params->fog_density = 0.0011f;
 }
 
+/* A scene switch has to remove what the outgoing scene spawned. Ownership is
+   recorded once, before the very first scene reset: whatever the demo owns by then
+   — the player, the scenery, the rocks, the lights — is the baseline, and anything
+   appearing in the world after that came from a scene. Sweeping against a snapshot
+   cannot delete the demo's own entities, and nothing has to guess which helper
+   spawned what, so a helper shared by two scenes still behaves. */
+#define DEMO_BASELINE_CAPACITY 512u
+
+static rg_entity g_demo_baseline[DEMO_BASELINE_CAPACITY];
+static uint32_t g_demo_baseline_count;
+static bool g_demo_baseline_taken;
+
+static const rg_component_type *demo_scene_stores(rg_game *game, rg_component_type *out, uint32_t *count)
+{
+	out[0] = rg_scene_renderable_type(game->scene);
+	out[1] = rg_scene_identity_type(game->scene);
+	out[2] = rg_scene_light_type(game->scene);
+	out[3] = rg_scene_camera_type(game->scene);
+	out[4] = rg_scene_motion_type(game->scene);
+	*count = 5;
+	return out;
+}
+
+static bool demo_entity_is_baseline(rg_entity entity)
+{
+	uint32_t i;
+
+	for (i = 0; i < g_demo_baseline_count; i++) {
+		if (g_demo_baseline[i] == entity) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void demo_record_baseline(rg_game *game)
+{
+	rg_component_type stores[5];
+	uint32_t store_count;
+	uint32_t s;
+
+	demo_scene_stores(game, stores, &store_count);
+	g_demo_baseline_count = 0;
+	for (s = 0; s < store_count; s++) {
+		rg_component_view view = rg_scene_view(game->scene, stores[s]);
+		uint32_t i;
+
+		for (i = 0; i < view.count; i++) {
+			rg_entity entity = view.entities[i];
+			if (g_demo_baseline_count < DEMO_BASELINE_CAPACITY &&
+			    !demo_entity_is_baseline(entity)) {
+				g_demo_baseline[g_demo_baseline_count++] = entity;
+			}
+		}
+	}
+	g_demo_baseline_taken = true;
+	rg_diag_log("demo: scene baseline is %u entities", g_demo_baseline_count);
+}
+
+static void demo_sweep_scene_content(rg_game *game)
+{
+	rg_component_type stores[5];
+	uint32_t store_count;
+	uint32_t destroyed = 0;
+	uint32_t s;
+
+	if (!g_demo_baseline_taken) {
+		return;
+	}
+	demo_scene_stores(game, stores, &store_count);
+	for (s = 0; s < store_count; s++) {
+		rg_component_view view = rg_scene_view(game->scene, stores[s]);
+		uint32_t i;
+
+		for (i = 0; i < view.count; i++) {
+			rg_entity entity = view.entities[i];
+
+			if (!demo_entity_is_baseline(entity) && rg_scene_alive(game->scene, entity)) {
+				rg_scene_destroy(game->scene, entity);
+				destroyed++;
+			}
+		}
+	}
+	rg_scene_flush_destroys(game->scene);
+	if (destroyed > 0) {
+		rg_diag_log("demo: swept %u entities the previous scene left", destroyed);
+	}
+}
+
+/* The one reset path, so the baseline is recorded at a single known-good moment
+   and no call site can drift from the sweep. */
+static void demo_scene_reset(rg_game *game)
+{
+	if (game->scene_desc == NULL || game->scene_desc->reset == NULL) {
+		return;
+	}
+	if (!g_demo_baseline_taken) {
+		demo_record_baseline(game);
+	}
+	demo_sweep_scene_content(game);
+	game->scene_desc->reset();
+	game->scene_content_built = true;
+}
+
 /* Selects a scene by index: its content is rebuilt now if the assets are
    already resident, and its camera is applied on the next frame through its
    frame hook, which sees the real render target size. */
@@ -1285,8 +1482,7 @@ static void select_scene(rg_game *game, uint32_t index)
 	game->scene_desc = rg_demo_scenes[index];
 	game->scene_content_built = false;
 	if (game->scene_desc && game->scene_desc->reset && game->materials_ready) {
-		game->scene_desc->reset();
-		game->scene_content_built = true;
+		demo_scene_reset(game);
 	}
 	rg_diag_log("demo: scene %u is '%s'", index, game->scene_desc ? game->scene_desc->name : "?");
 }
@@ -1329,8 +1525,13 @@ static void demo_draw_scene(rg_game *game, uint32_t view_index)
 	if (!scene_owns_ground) {
 		for (i = 0; i < game->chunk_count; i++) {
 			if (game->chunks[i].mesh != RG_MESH_NONE) {
+				/* A chunk mesh is built in its own space, centred on its own
+				   origin, so it has to be placed: drawing it at identity stacks
+				   all 25 chunks on the world origin. */
 				rg_gfx_draw(game->gfx, view_index, game->chunks[i].mesh,
-					    game->material_terrain, rg_mat4_identity());
+					    game->material_terrain,
+					    rg_mat4_translate(rg_v3(game->chunks[i].origin_x, 0.0f,
+								    game->chunks[i].origin_z)));
 			}
 		}
 	}
@@ -1450,8 +1651,7 @@ static bool demo_render_frame(rg_game *game, double frame_seconds)
 	/* A scene selected before its assets were ready builds its content here. */
 	if (game->materials_ready && !game->scene_content_built && game->scene_desc &&
 	    game->scene_desc->reset) {
-		game->scene_desc->reset();
-		game->scene_content_built = true;
+		demo_scene_reset(game);
 	}
 
 	/* Chunk meshes appear as their jobs finish. */
