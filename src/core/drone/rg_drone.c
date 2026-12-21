@@ -57,7 +57,9 @@ rg_drone_config rg_drone_config_default(void)
 	/* 0.40 m out on both axes: the moment arm for the mixer, and far enough out that
 	   a 0.15 m blade clears the hull corner instead of sweeping through it. */
 	c.rotor_arm = 0.40f;
-	c.rotor_height = 0.06f;
+	/* Half the hull's height is 0.075: at 0.06 the discs were coplanar with the deck
+	   and vanished from any elevated view, leaving a slab with pegs at the corners. */
+	c.rotor_height = 0.125f;
 	/* 128 N of thrust against 45 N of hull: 2.8 g empty, 1.6 g fully fitted, so the
 	   modules are felt in the throttle as well as in the inertia. */
 	c.rotor_max_thrust = 32.0f;

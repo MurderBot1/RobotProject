@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include "game.h"
+#include "rg_alien.h"
 #include "rg_asset.h"
 #include "rg_gfx.h"
 #include "rg_mat.h"
@@ -47,8 +48,16 @@ typedef struct {
 	rg_texture albedo;
 	rg_texture normal;
 	rg_texture orm;
+	rg_texture hide_albedo;
+	rg_texture hide_normal;
+	rg_texture hide_orm;
+	rg_material hide_material;
+	rg_mesh alien_mesh;
+	rg_mesh_bounds alien_bounds;
 	rg_mat_maps maps;
+	rg_mat_maps hide_maps;
 	rg_mat_desc mat_desc;
+	rg_mat_desc hide_desc;
 } materials_scene_state;
 
 static materials_scene_state g_scene;
@@ -118,6 +127,21 @@ static void build_materials(rg_gfx *gfx)
 	g_scene.albedo = upload_map(gfx, g_scene.maps.albedo, g_scene.maps.size, true, "mat albedo");
 	g_scene.normal = upload_map(gfx, g_scene.maps.normal, g_scene.maps.size, false, "mat normal");
 	g_scene.orm = upload_map(gfx, g_scene.maps.orm, g_scene.maps.size, false, "mat orm");
+	/* The creature's own hide, at its own scale: a hand-sized repeat rather than a
+	   panel-sized one, which is what makes the scales read at a metre. */
+	rg_mat_desc_default(RG_MAT_HIDE, &g_scene.hide_desc);
+	g_scene.hide_desc.seed = 0xa11e4u;
+	g_scene.hide_desc.tint = rg_v3(0.26f, 0.23f, 0.19f);
+	g_scene.hide_desc.accent = rg_v3(0.42f, 0.20f, 0.16f);
+	g_scene.hide_desc.tile_metres = 0.85f;
+	if (rg_mat_generate(&g_scene.hide_desc, MAT_TEX_SIZE, &g_scene.hide_maps, &arena)) {
+		g_scene.hide_albedo = upload_map(gfx, g_scene.hide_maps.albedo,
+						 g_scene.hide_maps.size, true, "hide albedo");
+		g_scene.hide_normal = upload_map(gfx, g_scene.hide_maps.normal,
+						 g_scene.hide_maps.size, false, "hide normal");
+		g_scene.hide_orm = upload_map(gfx, g_scene.hide_maps.orm,
+					      g_scene.hide_maps.size, false, "hide orm");
+	}
 	rg_arena_release(&arena);
 
 	memset(&desc, 0, sizeof desc);
@@ -147,6 +171,16 @@ static void build_materials(rg_gfx *gfx)
 	desc.slope_blend = 0.8f;
 	desc.debug_name = "painted metal hull";
 	g_scene.hub_material = rg_gfx_material_create(gfx, &desc);
+
+	if (g_scene.hide_albedo != RG_TEXTURE_NONE) {
+		desc.albedo = g_scene.hide_albedo;
+		desc.normal = g_scene.hide_normal;
+		desc.orm = g_scene.hide_orm;
+		desc.albedo_tint = rg_v4(1.0f, 1.0f, 1.0f, 1.0f);
+		desc.world_uv_scale = 1.0f / 0.85f;
+		desc.debug_name = "alien hide";
+		g_scene.hide_material = rg_gfx_material_create(gfx, &desc);
+	}
 }
 
 static void build_body(rg_gfx *gfx)
@@ -259,6 +293,38 @@ static void build_body(rg_gfx *gfx)
 	}
 	rg_arena_release(&arena);
 
+	/* One creature, in growth order, so the hide is judged on the shape it will
+	   actually be seen on rather than on a sphere. */
+	{
+		rg_arena alien_arena;
+		rg_alien_genome genome;
+		rg_alien_mesh mesh;
+
+		if (rg_arena_create(&alien_arena, 24u * 1024u * 1024u, "materials alien")) {
+			rg_alien_genome_make(1u, 20261217u, &genome);
+			memset(&mesh, 0, sizeof mesh);
+			if (rg_alien_mesh_build(&alien_arena, &genome, 0u, &mesh)) {
+				rg_mesh_bounds bounds;
+
+				memset(&bounds, 0, sizeof bounds);
+				bounds.min = mesh.bounds_min;
+				bounds.max = mesh.bounds_max;
+				bounds.center = rg_v3_scale(rg_v3_add(mesh.bounds_min, mesh.bounds_max),
+							    0.5f);
+				bounds.radius = rg_v3_length(rg_v3_sub(mesh.bounds_max,
+								       mesh.bounds_min)) *
+						0.5f;
+				/* rg_alien_vertex is the renderer's vertex without the skin
+				   arrays, so the buffer uploads as-is. */
+				g_scene.alien_mesh = rg_gfx_mesh_create(
+					gfx, (const rg_vertex *)mesh.vertices, mesh.vertex_count,
+					mesh.indices, mesh.index_count, &bounds);
+				g_scene.alien_bounds = bounds;
+			}
+			rg_arena_release(&alien_arena);
+		}
+	}
+
 	{
 		rg_rig rig;
 		rg_pose pose;
@@ -336,6 +402,24 @@ static void materials_frame_hub(rg_gfx_frame *frame)
 		   rg_v3(1.05f, g + 0.30f, 0.0f), 32.0f);
 }
 
+/* The creature at 1:1: half a metre from its back, which is the distance the hide
+ * has to hold up at. */
+static void materials_frame_hide(rg_gfx_frame *frame)
+{
+	float g = rg_demo_terrain_height(0.0f, 0.0f);
+
+	rg_demo_scene_sky(frame, &materials_sky);
+	tighten(frame);
+	if (frame->view_count == 0) {
+		return;
+	}
+	/* The creature stands two and a half metres off the robot, so the frame holds
+	   the hide and the robot's shoulder as a scale reference rather than the robot's
+	   own chest. */
+	set_camera(&frame->views[0], rg_v3(-1.25f, g + 1.05f, -1.20f),
+		   rg_v3(0.0f, g + 0.72f, -2.55f), 38.0f);
+}
+
 static void draw_scene(rg_gfx *gfx, const rg_gfx_frame_params *params)
 {
 	(void)params;
@@ -359,6 +443,12 @@ static void draw_scene(rg_gfx *gfx, const rg_gfx_frame_params *params)
 		}
 		rg_gfx_draw(gfx, 0, g_scene.meshes[mesh_index], g_scene.materials[item->material],
 			    rg_robot_draw_item_matrix(item));
+	}
+
+	if (g_scene.alien_mesh != RG_MESH_NONE && g_scene.hide_material != RG_MATERIAL_NONE) {
+		rg_gfx_draw(gfx, 0, g_scene.alien_mesh,
+			    g_scene.hide_material,
+			    rg_mat4_translate(rg_v3(0.0f, g_scene.ground_y, -2.55f)));
 	}
 
 	if (g_scene.hub_mesh != RG_MESH_NONE && g_scene.hub_material != RG_MATERIAL_NONE) {
@@ -435,6 +525,14 @@ RG_DEMO_SCENE(materials_flat) = {
 	.name = "materials-flat",
 	.frame = materials_frame_chest,
 	.draw = draw_flat,
+	.reset = NULL,
+	.owns_ground = false,
+};
+
+RG_DEMO_SCENE(materials_hide) = {
+	.name = "materials-hide",
+	.frame = materials_frame_hide,
+	.draw = draw_scene,
 	.reset = NULL,
 	.owns_ground = false,
 };

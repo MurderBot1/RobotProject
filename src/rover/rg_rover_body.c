@@ -61,67 +61,67 @@ static void build_chassis(rg_rover_body *body)
 	const rg_quat forward_face = rg_quat_axis_angle(rg_v3(1.0f, 0.0f, 0.0f), RG_PI * 0.5f);
 
 	/* Main hull and the plates that give it a layered silhouette. */
-	push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_HULL, node, rg_v3(1.90f, 0.55f, 2.60f),
+	push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_HULL, node, rg_v3(2.28f, 0.62f, 3.42f),
 	     rg_v3(0.0f, 0.10f, 0.0f));
-	push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_PANEL, node, rg_v3(1.80f, 0.07f, 2.92f),
-	     rg_v3(0.0f, -0.42f, 0.0f));
-	push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_HULL, node, rg_v3(1.66f, 0.12f, 2.24f),
-	     rg_v3(0.0f, 0.42f, 0.02f));
+	push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_PANEL, node, rg_v3(2.24f, 0.08f, 3.70f),
+	     rg_v3(0.0f, -0.44f, 0.0f));
+	push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_HULL, node, rg_v3(1.96f, 0.14f, 2.70f),
+	     rg_v3(0.0f, 0.46f, 0.02f));
 	push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_PANEL, node, rg_v3(1.40f, 0.06f, 0.60f),
 	     rg_v3(0.0f, 0.48f, -0.95f));
-	push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_TRIM, node, rg_v3(0.14f, 0.05f, 2.30f),
-	     rg_v3(0.0f, 0.495f, 0.05f));
+	push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_TRIM, node, rg_v3(0.20f, 0.05f, 2.50f),
+	     rg_v3(0.0f, 0.535f, 0.05f));
 
 	/* Nose: a wedge and the two lamp housings. */
-	push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_HULL, node, rg_v3(1.62f, 0.34f, 0.52f),
-	     rg_v3(0.0f, 0.06f, -1.52f));
-	push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_PANEL, node, rg_v3(1.72f, 0.10f, 0.16f),
-	     rg_v3(0.0f, -0.10f, -1.80f));
+	push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_HULL, node, rg_v3(1.94f, 0.36f, 0.46f),
+	     rg_v3(0.0f, 0.14f, -1.66f));
+	push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_PANEL, node, rg_v3(2.02f, 0.12f, 0.18f),
+	     rg_v3(0.0f, -0.02f, -1.84f));
 	push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_EMISSIVE, node, rg_v3(0.30f, 0.16f, 0.06f),
-	     rg_v3(-0.58f, 0.16f, -1.80f));
+	     rg_v3(-0.76f, 0.22f, -1.88f));
 	push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_EMISSIVE, node, rg_v3(0.30f, 0.16f, 0.06f),
-	     rg_v3(0.58f, 0.16f, -1.80f));
+	     rg_v3(0.76f, 0.22f, -1.88f));
 	push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_PANEL, node, rg_v3(0.36f, 0.22f, 0.10f),
-	     rg_v3(-0.58f, 0.16f, -1.76f));
+	     rg_v3(-0.76f, 0.22f, -1.84f));
 	push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_PANEL, node, rg_v3(0.36f, 0.22f, 0.10f),
-	     rg_v3(0.58f, 0.16f, -1.76f));
+	     rg_v3(0.76f, 0.22f, -1.84f));
 
 	/* Rear: rack, spare canister, exhaust stack. */
-	push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_PANEL, node, rg_v3(1.56f, 0.36f, 0.56f),
-	     rg_v3(0.0f, 0.44f, 1.62f));
+	push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_PANEL, node, rg_v3(1.92f, 0.38f, 0.62f),
+	     rg_v3(0.0f, 0.48f, 1.30f));
 	push_rotated(body, RG_ROVER_PRIM_CYLINDER, RG_ROVER_MAT_ACTUATOR, node,
-		     rg_v3(0.26f, 0.90f, 0.26f), rg_v3(-0.62f, 0.66f, 1.62f), sideways);
-	push(body, RG_ROVER_PRIM_CYLINDER, RG_ROVER_MAT_ACTUATOR, node, rg_v3(0.14f, 0.55f, 0.14f),
-	     rg_v3(0.62f, 0.72f, 1.66f));
+		     rg_v3(0.28f, 0.92f, 0.28f), rg_v3(-0.76f, 0.70f, 1.28f), sideways);
+	push(body, RG_ROVER_PRIM_CYLINDER, RG_ROVER_MAT_ACTUATOR, node, rg_v3(0.14f, 0.62f, 0.14f),
+	     rg_v3(0.76f, 0.80f, 1.62f));
 
 	/* Side pods double as the fenders over the middle wheels. */
 	for (int side = -1; side <= 1; side += 2) {
-		const float x = 0.98f * (float)side;
+		const float x = 1.10f * (float)side;
 
-		push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_HULL, node, rg_v3(0.34f, 0.42f, 1.86f),
-		     rg_v3(x, 0.06f, 0.06f));
-		push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_PANEL, node, rg_v3(0.40f, 0.07f, 0.86f),
-		     rg_v3(x, 0.26f, -1.80f));
-		push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_PANEL, node, rg_v3(0.40f, 0.07f, 0.86f),
-		     rg_v3(x, 0.26f, 1.80f));
-		push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_TRIM, node, rg_v3(0.05f, 0.16f, 1.40f),
-		     rg_v3(x + 0.19f * (float)side, 0.10f, 0.06f));
+		push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_HULL, node, rg_v3(0.36f, 0.50f, 3.00f),
+		     rg_v3(x, 0.10f, 0.0f));
+		push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_PANEL, node, rg_v3(0.62f, 0.09f, 1.05f),
+		     rg_v3(x, 0.40f, -1.80f));
+		push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_PANEL, node, rg_v3(0.62f, 0.09f, 1.05f),
+		     rg_v3(x, 0.40f, 1.80f));
+		push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_TRIM, node, rg_v3(0.05f, 0.14f, 2.40f),
+		     rg_v3(x + 0.19f * (float)side, 0.14f, 0.0f));
 		/* Headlight bars running along the pod's outer face. */
-		push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_EMISSIVE, node, rg_v3(0.04f, 0.05f, 0.70f),
-		     rg_v3(x + 0.20f * (float)side, 0.32f, -0.10f));
+		push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_EMISSIVE, node, rg_v3(0.05f, 0.06f, 0.90f),
+		     rg_v3(x + 0.20f * (float)side, 0.34f, -0.30f));
 	}
 
 	/* Mast: post, gimbal, sensor head, glass lens and a beacon. */
-	push(body, RG_ROVER_PRIM_CYLINDER, RG_ROVER_MAT_ACTUATOR, node, rg_v3(0.14f, 0.78f, 0.14f),
-	     rg_v3(0.0f, 0.86f, -1.24f));
-	push(body, RG_ROVER_PRIM_SPHERE, RG_ROVER_MAT_ACTUATOR, node, rg_v3(0.20f, 0.20f, 0.20f),
-	     rg_v3(0.0f, 1.24f, -1.24f));
-	push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_HULL, node, rg_v3(0.46f, 0.26f, 0.30f),
-	     rg_v3(0.0f, 1.34f, -1.28f));
+	push(body, RG_ROVER_PRIM_CYLINDER, RG_ROVER_MAT_ACTUATOR, node, rg_v3(0.15f, 0.92f, 0.15f),
+	     rg_v3(0.0f, 0.94f, -1.18f));
+	push(body, RG_ROVER_PRIM_SPHERE, RG_ROVER_MAT_ACTUATOR, node, rg_v3(0.22f, 0.22f, 0.22f),
+	     rg_v3(0.0f, 1.36f, -1.18f));
+	push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_HULL, node, rg_v3(0.52f, 0.30f, 0.36f),
+	     rg_v3(0.0f, 1.44f, -1.22f));
 	push_rotated(body, RG_ROVER_PRIM_CYLINDER, RG_ROVER_MAT_GLASS, node,
-		     rg_v3(0.17f, 0.08f, 0.17f), rg_v3(0.0f, 1.34f, -1.44f), forward_face);
-	push(body, RG_ROVER_PRIM_SPHERE, RG_ROVER_MAT_EMISSIVE, node, rg_v3(0.10f, 0.10f, 0.10f),
-	     rg_v3(0.0f, 1.53f, -1.28f));
+		     rg_v3(0.18f, 0.08f, 0.18f), rg_v3(0.0f, 1.44f, -1.40f), forward_face);
+	push(body, RG_ROVER_PRIM_SPHERE, RG_ROVER_MAT_EMISSIVE, node, rg_v3(0.11f, 0.11f, 0.11f),
+	     rg_v3(0.0f, 1.62f, -1.22f));
 
 	/* Suspension arms: one stub shaft per hub, and a piston per side. */
 	for (int i = 0; i < 6; ++i) {
@@ -141,15 +141,15 @@ static void build_wheel(rg_rover_body *body, rg_rover_node node)
 		     rg_v3(WHEEL_TYRE_MAJOR * 2.0f, WHEEL_TYRE_MINOR * 2.0f, 0.0f),
 		     rg_v3(0.0f, 0.0f, 0.0f), axis_x);
 	push_rotated(body, RG_ROVER_PRIM_CYLINDER, RG_ROVER_MAT_ACTUATOR, node,
-		     rg_v3(0.42f, 0.30f, 0.42f), rg_v3(0.0f, 0.0f, 0.0f), axis_x);
-	push_rotated(body, RG_ROVER_PRIM_CYLINDER, RG_ROVER_MAT_PANEL, node,
-		     rg_v3(0.54f, 0.12f, 0.54f), rg_v3(0.0f, 0.0f, 0.0f), axis_x);
+		     rg_v3(0.56f, 0.26f, 0.56f), rg_v3(0.0f, 0.0f, 0.0f), axis_x);
+	push_rotated(body, RG_ROVER_PRIM_CYLINDER, RG_ROVER_MAT_ACTUATOR, node,
+		     rg_v3(0.16f, 0.34f, 0.16f), rg_v3(0.0f, 0.0f, 0.0f), axis_x);
 	/* Six bolt heads around the hub, so the wheel reads as turning. */
 	for (int bolt = 0; bolt < 6; ++bolt) {
 		const float angle = (float)bolt * RG_TAU / 6.0f;
 
-		push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_TRIM, node, rg_v3(0.06f, 0.06f, 0.06f),
-		     rg_v3(0.05f, 0.16f * cosf(angle), 0.16f * sinf(angle)));
+		push(body, RG_ROVER_PRIM_BOX, RG_ROVER_MAT_TRIM, node, rg_v3(0.05f, 0.05f, 0.05f),
+		     rg_v3(0.13f, 0.19f * cosf(angle), 0.19f * sinf(angle)));
 	}
 }
 
@@ -352,6 +352,18 @@ static void place_vertex(const rg_rover_part *part, const rg_vec3 scale, const r
 bool rg_rover_body_node_mesh(const rg_rover_body *body, rg_rover_node node,
 			     rg_mesh_data *out_data, rg_arena *arena, rg_arena *scratch)
 {
+	return rg_rover_body_node_mesh_material(body, node, 0xffffffffu, out_data, arena, scratch);
+}
+
+static bool wants(const rg_rover_body *body, uint32_t index, uint32_t material_mask)
+{
+	return (material_mask & RG_ROVER_MAT_BIT(body->parts[index].material)) != 0u;
+}
+
+bool rg_rover_body_node_mesh_material(const rg_rover_body *body, rg_rover_node node,
+				      uint32_t material_mask, rg_mesh_data *out_data,
+				      rg_arena *arena, rg_arena *scratch)
+{
 	rg_mesh_data scratch_mesh;
 	uint32_t vertex_total = 0;
 	uint32_t index_total = 0;
@@ -372,7 +384,7 @@ bool rg_rover_body_node_mesh(const rg_rover_body *body, rg_rover_node node,
 		rg_primitive_desc desc;
 		rg_vec3 scale;
 
-		if (body->parts[i].node != (uint8_t)node) {
+		if (body->parts[i].node != (uint8_t)node || !wants(body, i, material_mask)) {
 			continue;
 		}
 		if (!primitive_of(&body->parts[i], &desc, &scale)) {
@@ -384,6 +396,10 @@ bool rg_rover_body_node_mesh(const rg_rover_body *body, rg_rover_node node,
 		}
 		vertex_total += scratch_mesh.vertex_count;
 		index_total += scratch_mesh.index_count;
+	}
+
+	if (vertex_total == 0u || index_total == 0u) {
+		return false;
 	}
 
 	out_data->vertices = rg_arena_alloc(arena, sizeof(rg_vertex) * vertex_total, 16);
@@ -399,7 +415,7 @@ bool rg_rover_body_node_mesh(const rg_rover_body *body, rg_rover_node node,
 		rg_rover_part part;
 		rg_vec3 scale;
 
-		if (body->parts[i].node != (uint8_t)node) {
+		if (body->parts[i].node != (uint8_t)node || !wants(body, i, material_mask)) {
 			continue;
 		}
 		part = body->parts[i];

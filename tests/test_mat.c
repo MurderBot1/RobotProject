@@ -597,6 +597,88 @@ RG_TEST(mat_supported_families_are_pairwise_distinct)
 	}
 }
 
+/* Every family the header offers as supported has to produce maps. This is the
+ * case that was missing when a shipped scene asked for anodised metal, got `false`
+ * back, and silently drew nothing: an enum entry nobody can generate is a trap, and
+ * the caller cannot tell "no such family" from "generated fine".
+ */
+RG_TEST(mat_every_supported_family_generates)
+{
+	rg_arena arena;
+	uint32_t family;
+
+	prepare_arena(&arena);
+	for (family = 0; family < (uint32_t)RG_MAT_FAMILY_COUNT; family++) {
+		rg_mat_desc desc;
+		rg_mat_maps maps;
+		size_t texel;
+		int failures_before = rg_tests.case_failures;
+
+		if (!rg_mat_family_supported((rg_mat_family)family)) {
+			continue;
+		}
+		rg_mat_desc_default((rg_mat_family)family, &desc);
+		desc.seed = 0x5a1du + family;
+		if (!rg_mat_generate(&desc, 128u, &maps, &arena)) {
+			printf("supported family refused: %s",
+			       rg_mat_family_name((rg_mat_family)family));
+			RG_CHECK(false);
+			continue;
+		}
+		RG_CHECK(maps.albedo != NULL && maps.normal != NULL && maps.orm != NULL);
+		RG_CHECK_INT(maps.size, 128u);
+		for (texel = 0; texel < (size_t)maps.size * maps.size; texel++) {
+			RG_CHECK(maps.orm[texel * 4u] > 15u);
+			RG_CHECK(maps.orm[texel * 4u + 1u] > 0u);
+			if (rg_tests.case_failures > failures_before + 4) {
+				break;
+			}
+		}
+	}
+}
+
+/* The families the shipped scenes ask for right now. Any of these going unsupported
+ * again makes a draw disappear, which is invisible in a suite and obvious only in a
+ * frame, so it is asserted here by name.
+ */
+RG_TEST(mat_families_shipped_scenes_use_are_supported)
+{
+	rg_arena arena;
+	static const struct {
+		rg_mat_family family;
+		const char *consumer;
+	} in_use[] = {
+		{ RG_MAT_PAINTED_METAL, "robot hull, rover wheel" },
+		{ RG_MAT_ROCK, "planet props" },
+		{ RG_MAT_HIDE, "aliens" },
+		{ RG_MAT_SKIN, "scientists" },
+		{ RG_MAT_CLOTH, "scientists' suits" },
+		{ RG_MAT_RUBBER, "rover tyre, boots" },
+		{ RG_MAT_ANODISED, "drone airframe" },
+		{ RG_MAT_MACHINED_METAL, "drone and rover metalwork" },
+		{ RG_MAT_GUNMETAL, "rover trim" },
+		{ RG_MAT_CARBON, "drone shell" },
+		{ RG_MAT_GLASS, "drone optics, rover sensor" },
+	};
+	size_t i;
+
+	prepare_arena(&arena);
+	for (i = 0; i < sizeof(in_use) / sizeof(in_use[0]); i++) {
+		rg_mat_desc desc;
+		rg_mat_maps maps;
+
+		if (!rg_mat_family_supported(in_use[i].family)) {
+			printf("scene needs %s for %s but the library refuses it",
+			       rg_mat_family_name(in_use[i].family), in_use[i].consumer);
+			RG_CHECK(false);
+			continue;
+		}
+		rg_mat_desc_default(in_use[i].family, &desc);
+		desc.seed = 11u;
+		RG_CHECK(rg_mat_generate(&desc, 64u, &maps, &arena));
+	}
+}
+
 RG_TEST(mat_unsupported_family_is_refused_not_blank)
 {
 	rg_arena arena;

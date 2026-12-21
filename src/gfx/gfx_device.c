@@ -179,6 +179,14 @@ bool rg_gfx_device_create(rg_gfx *gfx)
 	}
 
 	gfx->context = context;
+	{
+		ID3D11DeviceContext1 *context1 = NULL;
+
+		if (SUCCEEDED(gfx->context->lpVtbl->QueryInterface(
+			    gfx->context, &IID_ID3D11DeviceContext1, (void **)&context1))) {
+			gfx->context1 = context1;
+		}
+	}
 	detect_tearing(gfx, factory);
 	fill_caps(gfx, adapter, level);
 
@@ -200,6 +208,10 @@ void rg_gfx_device_destroy(rg_gfx *gfx)
 {
 	if (!gfx) {
 		return;
+	}
+	if (gfx->context1) {
+		gfx->context1->lpVtbl->Release(gfx->context1);
+		gfx->context1 = NULL;
 	}
 	if (gfx->context) {
 		gfx->context->lpVtbl->ClearState(gfx->context);

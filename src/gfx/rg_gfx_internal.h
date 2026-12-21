@@ -14,6 +14,7 @@
 
 #include <windows.h>
 #include <d3d11.h>
+#include <d3d11_1.h>
 #include <dxgi1_6.h>
 
 #include "rg_gfx.h"
@@ -80,6 +81,10 @@ struct rg_gfx {
 
 	ID3D11Device *device;
 	ID3D11DeviceContext *context;
+	/* The D3D11.1 context, when the runtime offers one: `ClearView` is the only way
+	   to clear a rectangle of a render target, which is what a view backdrop needs.
+	   NULL on a runtime without it, and the backdrop then simply does not draw. */
+	ID3D11DeviceContext1 *context1;
 	IDXGISwapChain3 *swapchain;
 	ID3D11Texture2D *backbuffer;
 	ID3D11RenderTargetView *backbuffer_rtv;

@@ -105,6 +105,12 @@ typedef struct {
 	/* Viewport rectangle in pixels, top-left origin. x/y/size describe the target area. */
 	float x, y, width, height;
 	uint32_t flags;
+	/* Optional backdrop: the view's rectangle is filled with this colour, clipped to
+	 * that same rectangle, before any of the view's geometry is drawn. It is what
+	 * turns an inset into a panel with an edge instead of a hole torn in the frame.
+	 * Alpha 0 is the sentinel for "no backdrop" and leaves the view exactly as it
+	 * was, so a view that never sets one renders as it always has. */
+	rg_vec4 backdrop;
 } rg_gfx_view;
 
 /* --- frame --- */
