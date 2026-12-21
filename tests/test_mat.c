@@ -597,6 +597,58 @@ RG_TEST(mat_supported_families_are_pairwise_distinct)
 	}
 }
 
+/* Two painted surfaces, one family apart. The claim is not that they are different
+ * colours -- tint alone does that, and a caller who wants a darker brushed plate
+ * should have it -- but that they are different *surfaces*: sprayed paint is
+ * rougher, and it carries less relief, because a panel out of a gun has a fine even
+ * peel where a plate under a brush has a toolpath. Both are generated here with the
+ * same seed, the same tile and the same colour, and their hue is checked to match,
+ * so nothing that differs between them can be a palette difference.
+ */
+RG_TEST(mat_sprayed_paint_differs_from_brushed_by_response)
+{
+	rg_arena arena;
+	rg_mat_maps brushed;
+	rg_mat_maps sprayed;
+	rg_mat_desc desc;
+	rg_mat_bands near_bands;
+	rg_vec3 colour = { 0.4f, 0.4f, 0.4f };
+	rg_vec3 second = { 0.5f, 0.5f, 0.5f };
+
+	prepare_arena(&arena);
+	rg_mat_desc_default(RG_MAT_PAINTED_METAL, &desc);
+	desc.seed = 23u;
+	desc.tint = colour;
+	desc.accent = second;
+	desc.tile_metres = 0.30f;
+	desc.wear = 0.0f;
+	rg_mat_bands_at_distance(0.3f, &near_bands);
+	RG_CHECK(rg_mat_generate_bands(&desc, TEST_SIZE, &near_bands, &brushed, &arena));
+	rg_mat_desc_default(RG_MAT_SPRAYED_PAINT, &desc);
+	desc.seed = 23u;
+	desc.tint = colour;
+	desc.accent = second;
+	desc.tile_metres = 0.30f;
+	desc.wear = 0.0f;
+	RG_CHECK(rg_mat_generate_bands(&desc, TEST_SIZE, &near_bands, &sprayed, &arena));
+
+	printf("spray vs brushed: roughness %.3f vs %.3f, relief %.5f vs %.5f",
+	       (double)sprayed.average_roughness, (double)brushed.average_roughness,
+	       (double)normal_energy(&sprayed), (double)normal_energy(&brushed));
+
+	/* A sprayed coat is rougher than a brushed plate. That difference is why its
+	 * highlight sits in a band instead of a line, and it is the difference a wear
+	 * value cannot produce. */
+	RG_CHECK(sprayed.average_roughness >= brushed.average_roughness + 0.04f);
+	/* And the peel is finer than the toolpath: less relief, not more. */
+	RG_CHECK(normal_energy(&sprayed) <= normal_energy(&brushed) * 0.70f);
+	/* Same colour, so neither of the above is a palette effect. Both palettes scale
+	 * the tint uniformly, so their channel ratios have to agree even though their
+	 * brightness does not. */
+	RG_CHECK(fabsf(sprayed.average_albedo.x / sprayed.average_albedo.y -
+		       brushed.average_albedo.x / brushed.average_albedo.y) <= 0.02f);
+}
+
 /* Every family the header offers as supported has to produce maps. This is the
  * case that was missing when a shipped scene asked for anodised metal, got `false`
  * back, and silently drew nothing: an enum entry nobody can generate is a trap, and
