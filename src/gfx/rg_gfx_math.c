@@ -132,7 +132,7 @@ rg_mat4 rg_gfx_cascade_matrix(rg_mat4 camera_view_projection, rg_vec3 light_dire
 	   far plane loses centimetres, which is more than a shadow texel. The eye and
 	   the near corners are both well conditioned. */
 	{
-		rg_vec3 eye_point = unproject(inverse_vp, 0.0f, 0.0f, 0.0f);
+		rg_vec3 eye_point;
 		float near_scale;
 		float far_scale;
 
@@ -150,6 +150,36 @@ rg_mat4 rg_gfx_cascade_matrix(rg_mat4 camera_view_projection, rg_vec3 light_dire
 		}
 		near_scale = split_near / z_near;
 		far_scale = split_far / z_near;
+
+		/* Unprojecting an NDC z returns a point on the centre ray between the near
+		   and far planes, never the eye itself: using it as the eye turns the corner
+		   rays into near-plane chords and pulls every corner back along the view
+		   axis by (split - z_near), which leaves the slice outside the light-space
+		   box while ndc.z stays inside it, so the comparison reads lit everywhere.
+		   Step back one near-plane distance from the centre of the near plane
+		   instead, and pick the side along the centre ray whose corners land on
+		   the slice, because which way that is depends on the depth convention. */
+		{
+			rg_vec3 centre_near = unproject(inverse_vp, 0.0f, 0.0f, 0.0f);
+			rg_vec3 centre_far = unproject(inverse_vp, 0.0f, 0.0f, 1.0f);
+			rg_vec3 axis = rg_v3_normalize(rg_v3_sub(centre_far, centre_near));
+			rg_vec3 candidate_a = rg_v3_sub(centre_near, rg_v3_scale(axis, z_near));
+			rg_vec3 candidate_b = rg_v3_add(centre_near, rg_v3_scale(axis, z_near));
+			float error_a = 0.0f;
+			float error_b = 0.0f;
+			uint32_t i;
+
+			for (i = 0; i < 4; i++) {
+				rg_vec3 probe = unproject(inverse_vp, ndc_corners[i][0],
+							  ndc_corners[i][1], 0.0f);
+
+				error_a += fabsf(rg_v3_dot(rg_v3_sub(probe, candidate_a), axis) -
+						 split_near);
+				error_b += fabsf(rg_v3_dot(rg_v3_sub(probe, candidate_b), axis) -
+						 split_near);
+			}
+			eye_point = error_a <= error_b ? candidate_a : candidate_b;
+		}
 
 		for (uint32_t i = 0; i < 4; i++) {
 			rg_vec3 near_point = unproject(inverse_vp, ndc_corners[i][0], ndc_corners[i][1], 0.0f);
