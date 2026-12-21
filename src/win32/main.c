@@ -435,7 +435,7 @@ static bool create_window(HINSTANCE instance, int width, int height, bool hidden
 /* --- run --- */
 
 static int run_windowed(HINSTANCE instance, PWSTR command_line, bool skip_update, bool sound,
-			const wchar_t *capture_dir)
+			bool mute, const wchar_t *capture_dir)
 {
 	rg_game_config config;
 	rg_game *game = NULL;
@@ -489,6 +489,7 @@ static int run_windowed(HINSTANCE instance, PWSTR command_line, bool skip_update
 	config.width = (uint32_t)width;
 	config.height = (uint32_t)height;
 	config.audio = sound;
+	config.muted = capture || mute;
 	config.vsync = !capture;
 	config.capture_dir = capture ? capture_path : NULL;
 
@@ -671,5 +672,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
 		return exit_code;
 	}
 
-	return run_windowed(instance, command_line, skip_update, sound, capture ? capture_argument : NULL);
+	return run_windowed(instance, command_line, skip_update, sound,
+			    has_flag(command_line, L"--mute"), capture ? capture_argument : NULL);
 }

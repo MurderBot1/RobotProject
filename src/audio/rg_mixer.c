@@ -89,6 +89,7 @@ struct rg_mixer {
 	float limiter_release_coef;
 	uint32_t ramp_samples;	/* RG_MIXER_CONTROL_RAMP_SECONDS in samples, at least 1 */
 	uint32_t next_serial;
+	bool muted;	/* set by rg_mixer_lock_mute, never cleared */
 	uint32_t stolen_total;
 	rg_mixer_stats stats;
 	SRWLOCK lock;
@@ -284,7 +285,25 @@ float rg_mixer_bus_gain(const rg_mixer *mixer, rg_audio_bus bus)
 
 void rg_mixer_set_master_gain(rg_mixer *mixer, float gain)
 {
+	if (!mixer) {
+		return;
+	}
+	/* A locked mute wins: once the mixer is muted for a capture or a crew run,
+	   no scene, event or automation can raise the master again. That is the
+	   difference between "silent now" and "silent until something sets a gain". */
+	if (mixer->muted) {
+		return;
+	}
 	rg_mixer_set_bus_gain(mixer, RG_BUS_MASTER, gain);
+}
+
+void rg_mixer_lock_mute(rg_mixer *mixer)
+{
+	if (!mixer) {
+		return;
+	}
+	mixer->muted = true;
+	rg_mixer_set_bus_gain(mixer, RG_BUS_MASTER, 0.0f);
 }
 
 void rg_mixer_set_sample_rate(rg_mixer *mixer, uint32_t sample_rate)

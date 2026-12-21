@@ -95,6 +95,8 @@ void rg_mixer_destroy(rg_mixer *mixer);
 void rg_mixer_set_bus_gain(rg_mixer *mixer, rg_audio_bus bus, float gain);
 float rg_mixer_bus_gain(const rg_mixer *mixer, rg_audio_bus bus);
 void rg_mixer_set_master_gain(rg_mixer *mixer, float gain);
+/* Mutes the master bus for good: later rg_mixer_set_master_gain calls are ignored. */
+void rg_mixer_lock_mute(rg_mixer *mixer);
 /* Retunes the mixer, e.g. when the device turns out to run at another rate.
    Voices already queued are rebuilt at the new rate on the next block, so call
    it before the first block rather than mid-stream. */

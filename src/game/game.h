@@ -25,6 +25,9 @@ typedef struct {
 	uint32_t width;
 	uint32_t height;
 	bool audio;
+	/* Capture runs and crew launches are silent: the mixer is kept alive so the
+	   audio path is still exercised, but the master bus is locked at zero. */
+	bool muted;
 	bool vsync;
 	/* When set, the game renders a fixed sequence of showcase frames, saves each
 	   one as <capture_dir>/scene-NN-name.png and returns true from
